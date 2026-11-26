@@ -453,9 +453,10 @@
             Enviar figurinha + áudio
           </button>
           <p class="hint" style="margin:8px 0 0">Abre a gaveta de compartilhamento do celular. Escolha <b>WhatsApp</b> e o contato.</p>
-          <div class="row" style="margin-top:10px">
-            <button class="btn small outline" id="btnShareSticker" type="button">Só a figurinha</button>
-            <button class="btn small outline" id="btnShareAudio" type="button">Só o áudio</button>
+          <p class="hint" style="margin:12px 0 6px"><b>Não chegou tudo?</b> Envie um de cada vez, na ordem:</p>
+          <div class="row">
+            <button class="btn small outline" id="btnShareSticker" type="button">1️⃣ Enviar figurinha</button>
+            <button class="btn small outline" id="btnShareAudio" type="button">2️⃣ Enviar áudio</button>
           </div>
         </div>
 
@@ -1596,7 +1597,9 @@ async function share(opts) {
     return;
   }
   try {
-    await navigator.share({ files, title: 'Figurinha com áudio', text: files.length > 1 ? 'Figurinha + áudio 🔊' : undefined });
+    // IMPORTANTE: enviar SOMENTE os arquivos. Se for junto um "text" ou "title",
+    // o WhatsApp (Android) aproveita só o texto e descarta os arquivos.
+    await navigator.share({ files });
     toast('Enviado para o app escolhido! ✅', 'ok');
   } catch (err) {
     if (err.name === 'AbortError') return; // usuário fechou a gaveta
