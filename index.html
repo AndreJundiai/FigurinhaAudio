@@ -428,6 +428,42 @@
 
   <!-- ============================ PASSO 3 ============================ -->
   <section class="step" id="step3" aria-labelledby="t3">
+    <!-- Figurinha com som: vídeo com áudio embutido para o editor do WhatsApp -->
+    <div class="card" id="soundCard">
+      <h2>🔊 Figurinha com som (nova função do WhatsApp)</h2>
+      <p class="hint">Gera <b>um único vídeo</b> com a figurinha e o áudio juntos. No WhatsApp, você cria a figurinha a partir desse vídeo e o som vai junto.</p>
+      <div class="editor" style="margin-top:0">
+        <div>
+          <div class="stage-wrap checker" style="max-width:280px">
+            <canvas id="recCanvas" width="512" height="512" style="width:100%;height:100%;display:block" aria-label="Prévia do vídeo com som"></canvas>
+          </div>
+        </div>
+        <div>
+          <div class="control">
+            <label class="lbl" for="vidBg">Cor de fundo do vídeo <span>(vídeo não tem transparência)</span></label>
+            <div class="row">
+              <input type="color" id="vidBg" class="swatch" value="#ffffff" aria-label="Cor de fundo">
+              <small class="hint" style="margin:0">Branco é fácil de recortar no editor do WhatsApp.</small>
+            </div>
+          </div>
+          <div class="stack">
+            <button class="btn primary" id="btnMakeVideo" type="button">🎬 Gerar vídeo com som</button>
+            <div class="meta" id="videoMeta" style="margin:0"></div>
+            <button class="btn dark" id="btnShareVideo" type="button" hidden>📤 Compartilhar / salvar vídeo</button>
+            <a class="btn outline" id="dlVideo" href="#" download="figurinha-com-som.mp4" hidden>⬇️ Baixar vídeo</a>
+          </div>
+          <ol class="hint" style="margin:12px 0 0;padding-left:20px">
+            <li>Gere o vídeo e <b>salve na galeria</b> (Compartilhar → Salvar, ou Baixar).</li>
+            <li>No WhatsApp, abra a conversa → ícone de <b>figurinhas</b> → <b>Criar</b>.</li>
+            <li>Escolha o vídeo salvo. O som original vai junto (o WhatsApp usa cerca de 5 s).</li>
+            <li>Ajuste se quiser e envie. 🎉</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+
+    <div class="divider">ou envie em dois arquivos separados</div>
+
     <div class="result-grid">
       <div class="card">
         <h2 id="t3">3. Pré-visualize e envie</h2>
@@ -721,7 +757,7 @@ function loadVideo(file) {
       if (!isFinite(d) || d <= 0) d = MAX_VIDEO_SECONDS; // vídeos gravados por MediaRecorder às vezes não informam duração
       if (d > MAX_VIDEO_SECONDS + 0.05) toast(`O vídeo tem ${fmtSec(d)}. Usaremos apenas os primeiros 6 segundos.`, 'warn', 6000);
       v.play().catch(() => {});
-      resolve({ kind: 'video', el: v, w: v.videoWidth, h: v.videoHeight, duration: Math.min(d, MAX_VIDEO_SECONDS), url });
+      resolve({ kind: 'video', el: v, w: v.videoWidth, h: v.videoHeight, duration: Math.min(d, MAX_VIDEO_SECONDS), url, file });
     };
     v.src = url;
   });
@@ -1483,6 +1519,7 @@ async function prepareStep3() {
       if (state.sticker) URL.revokeObjectURL(state.sticker.url);
       state.sticker = { ...r, url: URL.createObjectURL(r.blob) };
       state.exportDirty = false;
+      state.exportCount = (state.exportCount || 0) + 1;
     } catch (err) {
       console.error(err);
       toast('Erro ao gerar a figurinha: ' + err.message, 'error', 7000);
@@ -1509,6 +1546,17 @@ async function prepareStep3() {
     $('bubbleDur').textContent = state.audio.duration ? fmtClock(state.audio.duration) : '0:00';
     $('bubbleProg').style.width = '0%';
   }
+  // Vídeo com som: descarta o anterior se a figurinha ou o áudio mudaram
+  const videoKey = state.exportCount + '|' + (state.audio?.url || '');
+  if (state.videoKey !== videoKey) {
+    state.videoKey = videoKey;
+    if (state.video) { URL.revokeObjectURL(state.video.url); state.video = null; }
+    $('dlVideo').hidden = $('btnShareVideo').hidden = true;
+    $('videoMeta').textContent = state.audio ? '' : (state.media.kind === 'video' ? 'Sem áudio no passo 2: será usado o som do próprio vídeo.' : '⚠️ Adicione um áudio no passo 2.');
+    $('btnMakeVideo').textContent = '🎬 Gerar vídeo com som';
+  }
+  drawVideoFrame(...previewCanvas(), sourceAt(0));
+
   $('btnTest').disabled = !state.audio;
   $('btnTest').title = state.audio ? '' : 'Adicione um áudio no passo 2 para testar';
 
@@ -1617,6 +1665,135 @@ $('btnShareAudio').addEventListener('click', () => share({ sticker: false }));
 ['dlSticker', 'dlAudio'].forEach((id) => $(id).addEventListener('click', (e) => {
   if ($(id).getAttribute('href') === '#') { e.preventDefault(); toast('Arquivo ainda não está pronto.', 'warn'); }
 }));
+
+/* =====================================================================
+   FIGURINHA COM SOM — vídeo 512x512 com o áudio embutido
+   ---------------------------------------------------------------------
+   O formato interno das figurinhas com som do WhatsApp não é público,
+   mas o editor de figurinhas do app aceita um vídeo e mantém o som.
+   Aqui desenhamos a animação num canvas e gravamos em tempo real
+   (canvas.captureStream + Web Audio + MediaRecorder) num único arquivo.
+   ===================================================================== */
+const recCanvas = $('recCanvas');
+const recCtx = recCanvas.getContext('2d');
+state.video = null; // { blob, url, ext }
+
+function pickVideoMime() {
+  const opts = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1,opus', 'video/mp4',
+    'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'];
+  return opts.find((t) => window.MediaRecorder?.isTypeSupported?.(t)) || '';
+}
+
+/** Desenha um quadro do vídeo: fundo sólido + figurinha composta. */
+function drawVideoFrame(tmp, tmpCtx, source) {
+  renderComposite(tmpCtx, source);
+  recCtx.fillStyle = $('vidBg').value;
+  recCtx.fillRect(0, 0, SIZE, SIZE);
+  recCtx.drawImage(tmp, 0, 0);
+}
+
+async function makeSoundVideo() {
+  const m = state.media;
+  if (!m) { toast('Escolha uma imagem ou vídeo no passo 1.', 'warn'); return; }
+  if (!window.MediaRecorder || !recCanvas.captureStream) { toast('Seu navegador não consegue gerar vídeo. Use Chrome ou Safari atualizados.', 'error', 7000); return; }
+  const audioBlob = state.audio?.blob || (m.kind === 'video' ? m.file : null);
+  if (!audioBlob) { toast('Adicione um áudio no passo 2 para gerar a figurinha com som.', 'warn', 6000); return; }
+
+  const btn = $('btnMakeVideo');
+  btn.disabled = true;
+  stopCombo();
+  // O AudioContext é criado dentro do clique para o navegador permitir o som
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  let rec, raf = 0;
+  try {
+    await ac.resume();
+    let buf;
+    try { buf = await ac.decodeAudioData(await audioBlob.arrayBuffer()); }
+    catch { throw new Error(state.audio ? 'não foi possível ler o áudio.' : 'o vídeo não tem som. Adicione um áudio no passo 2.'); }
+
+    const dur = Math.min(MAX_AUDIO_SECONDS, buf.duration);
+    const dest = ac.createMediaStreamDestination();
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.connect(dest);
+
+    const stream = recCanvas.captureStream(30);
+    dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+    const mime = pickVideoMime();
+    rec = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 2_500_000, audioBitsPerSecond: 128_000 });
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
+    const stopped = new Promise((r) => { rec.onstop = r; });
+
+    // Prepara a fonte da animação
+    const tmp = document.createElement('canvas');
+    tmp.width = tmp.height = SIZE;
+    const tmpCtx = tmp.getContext('2d', { willReadFrequently: true });
+    state.exporting = true;
+    if (m.kind === 'video') { m.el.pause(); await seekVideo(m.el, 0); m.el.play().catch(() => {}); }
+    drawVideoFrame(tmp, tmpCtx, sourceAt(0));
+
+    const start = performance.now();
+    const loop = () => {
+      const el = performance.now() - start;
+      if (m.kind === 'video' && m.el.currentTime > m.duration) m.el.currentTime = 0;
+      drawVideoFrame(tmp, tmpCtx, sourceAt(el));
+      btn.textContent = `⏺️ Gravando… ${fmtSec(Math.min(el / 1000, dur))} / ${fmtSec(dur)}`;
+      raf = requestAnimationFrame(loop);
+    };
+    rec.start(200);
+    src.start();
+    loop();
+    await new Promise((r) => setTimeout(r, dur * 1000 + 250));
+    rec.stop();
+    await stopped;
+    cancelAnimationFrame(raf);
+
+    const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
+    const ext = type.includes('mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(chunks, { type });
+    if (blob.size < 1000) throw new Error('o vídeo saiu vazio. Mantenha a tela aberta durante a gravação.');
+    if (state.video) URL.revokeObjectURL(state.video.url);
+    state.video = { blob, url: URL.createObjectURL(blob), ext };
+
+    $('dlVideo').href = state.video.url;
+    $('dlVideo').download = `figurinha-com-som.${ext}`;
+    $('dlVideo').textContent = `⬇️ Baixar vídeo (.${ext})`;
+    $('dlVideo').hidden = false;
+    $('btnShareVideo').hidden = !canShareFiles([new File([blob], `figurinha-com-som.${ext}`, { type })]);
+    $('videoMeta').textContent = `Vídeo .${ext} • ${fmtSec(dur)} • ${fmtKB(blob.size)}` +
+      (dur > 5.2 ? ' • o WhatsApp deve usar só os primeiros ~5 s do som.' : '');
+    toast('Vídeo com som pronto! 🎬', 'ok');
+  } catch (err) {
+    console.error(err);
+    toast('Não foi possível gerar o vídeo: ' + err.message, 'error', 7000);
+  } finally {
+    cancelAnimationFrame(raf);
+    if (rec && rec.state !== 'inactive') rec.stop();
+    ac.close().catch(() => {});
+    state.exporting = false;
+    state.dirty = true;
+    if (m.kind === 'video') m.el.pause();
+    btn.disabled = false;
+    btn.textContent = state.video ? '🔁 Gerar de novo' : '🎬 Gerar vídeo com som';
+  }
+}
+$('btnMakeVideo').addEventListener('click', makeSoundVideo);
+$('vidBg').addEventListener('input', () => { if (state.media) drawVideoFrame(...previewCanvas(), sourceAt(0)); });
+$('btnShareVideo').addEventListener('click', async () => {
+  if (!state.video) return;
+  const file = new File([state.video.blob], `figurinha-com-som.${state.video.ext}`, { type: state.video.blob.type });
+  try {
+    await navigator.share({ files: [file] }); // somente o arquivo (sem texto), senão o WhatsApp ignora o vídeo
+  } catch (err) {
+    if (err.name !== 'AbortError') toast('Falha ao compartilhar: ' + err.message + '. Use o botão Baixar.', 'error', 7000);
+  }
+});
+let _pc;
+function previewCanvas() {
+  if (!_pc) { const c = document.createElement('canvas'); c.width = c.height = SIZE; _pc = [c, c.getContext('2d', { willReadFrequently: true })]; }
+  return _pc;
+}
 
 /* ---------- WhatsApp Web (instruções) ---------- */
 const waDialog = $('waDialog');
