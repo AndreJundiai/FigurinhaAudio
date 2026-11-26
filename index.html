@@ -447,13 +447,15 @@
             </div>
           </div>
           <div class="stack">
-            <button class="btn primary" id="btnMakeVideo" type="button">🎬 Gerar vídeo com som</button>
+            <button class="btn primary" id="btnDownloadCombo" type="button">⬇️ Baixar figurinha com áudio</button>
+            <button class="btn outline" id="btnMakeVideo" type="button">🎬 Só gerar e ver a prévia</button>
             <div class="meta" id="videoMeta" style="margin:0"></div>
             <button class="btn dark" id="btnShareVideo" type="button" hidden>📤 Compartilhar / salvar vídeo</button>
-            <a class="btn outline" id="dlVideo" href="#" download="figurinha-com-som.mp4" hidden>⬇️ Baixar vídeo</a>
+            <video id="videoPreview" controls playsinline hidden style="width:100%;max-width:280px;border-radius:12px;background:#000"></video>
+            <a class="btn outline" id="dlVideo" href="#" download="figurinha-com-audio.mp4" hidden>⬇️ Baixar de novo</a>
           </div>
           <ol class="hint" style="margin:12px 0 0;padding-left:20px">
-            <li>Gere o vídeo e <b>salve na galeria</b> (Compartilhar → Salvar, ou Baixar).</li>
+            <li>Toque em <b>Baixar figurinha com áudio</b> (ou Compartilhar → Salvar na galeria).</li>
             <li>No WhatsApp, abra a conversa → ícone de <b>figurinhas</b> → <b>Criar</b>.</li>
             <li>Escolha o vídeo salvo. O som original vai junto (o WhatsApp usa cerca de 5 s).</li>
             <li>Ajuste se quiser e envie. 🎉</li>
@@ -503,6 +505,7 @@
         <div class="fallback" id="fallback">
           <div class="divider" id="fallbackDivider">Baixar arquivos</div>
           <div class="stack">
+            <button class="btn primary" id="btnDownloadCombo2" type="button">⬇️ Baixar figurinha combinada com áudio (1 arquivo)</button>
             <a class="btn dark" id="dlSticker" download="figurinha.webp" href="#">⬇️ Baixar Figurinha (.webp)</a>
             <a class="btn dark" id="dlAudio" download="audio.ogg" href="#">⬇️ Baixar Áudio (.ogg)</a>
             <button class="btn outline" id="btnWaWeb" type="button">🟢 Abrir WhatsApp Web + instruções</button>
@@ -1551,9 +1554,10 @@ async function prepareStep3() {
   if (state.videoKey !== videoKey) {
     state.videoKey = videoKey;
     if (state.video) { URL.revokeObjectURL(state.video.url); state.video = null; }
-    $('dlVideo').hidden = $('btnShareVideo').hidden = true;
+    $('dlVideo').hidden = $('btnShareVideo').hidden = $('videoPreview').hidden = true;
+    $('videoPreview').removeAttribute('src');
     $('videoMeta').textContent = state.audio ? '' : (state.media.kind === 'video' ? 'Sem áudio no passo 2: será usado o som do próprio vídeo.' : '⚠️ Adicione um áudio no passo 2.');
-    $('btnMakeVideo').textContent = '🎬 Gerar vídeo com som';
+    $('btnMakeVideo').textContent = '🎬 Só gerar e ver a prévia';
   }
   drawVideoFrame(...previewCanvas(), sourceAt(0));
 
@@ -1699,8 +1703,10 @@ async function makeSoundVideo() {
   const audioBlob = state.audio?.blob || (m.kind === 'video' ? m.file : null);
   if (!audioBlob) { toast('Adicione um áudio no passo 2 para gerar a figurinha com som.', 'warn', 6000); return; }
 
+  if (state.makingVideo) return false; // já está gravando
+  state.makingVideo = true;
   const btn = $('btnMakeVideo');
-  btn.disabled = true;
+  btn.disabled = $('btnDownloadCombo').disabled = $('btnDownloadCombo2').disabled = true;
   stopCombo();
   // O AudioContext é criado dentro do clique para o navegador permitir o som
   const ac = new (window.AudioContext || window.webkitAudioContext)();
@@ -1757,16 +1763,20 @@ async function makeSoundVideo() {
     state.video = { blob, url: URL.createObjectURL(blob), ext };
 
     $('dlVideo').href = state.video.url;
-    $('dlVideo').download = `figurinha-com-som.${ext}`;
+    $('dlVideo').download = `figurinha-com-audio.${ext}`;
     $('dlVideo').textContent = `⬇️ Baixar vídeo (.${ext})`;
     $('dlVideo').hidden = false;
-    $('btnShareVideo').hidden = !canShareFiles([new File([blob], `figurinha-com-som.${ext}`, { type })]);
+    $('btnShareVideo').hidden = !canShareFiles([new File([blob], `figurinha-com-audio.${ext}`, { type })]);
     $('videoMeta').textContent = `Vídeo .${ext} • ${fmtSec(dur)} • ${fmtKB(blob.size)}` +
       (dur > 5.2 ? ' • o WhatsApp deve usar só os primeiros ~5 s do som.' : '');
-    toast('Vídeo com som pronto! 🎬', 'ok');
+    $('videoPreview').src = state.video.url;
+    $('videoPreview').hidden = false;
+    toast('Figurinha com áudio pronta! 🎬', 'ok');
+    return true;
   } catch (err) {
     console.error(err);
     toast('Não foi possível gerar o vídeo: ' + err.message, 'error', 7000);
+    return false;
   } finally {
     cancelAnimationFrame(raf);
     if (rec && rec.state !== 'inactive') rec.stop();
@@ -1774,15 +1784,34 @@ async function makeSoundVideo() {
     state.exporting = false;
     state.dirty = true;
     if (m.kind === 'video') m.el.pause();
-    btn.disabled = false;
-    btn.textContent = state.video ? '🔁 Gerar de novo' : '🎬 Gerar vídeo com som';
+    state.makingVideo = false;
+    btn.disabled = $('btnDownloadCombo').disabled = $('btnDownloadCombo2').disabled = false;
+    btn.textContent = state.video ? '🔁 Gerar de novo' : '🎬 Só gerar e ver a prévia';
   }
 }
 $('btnMakeVideo').addEventListener('click', makeSoundVideo);
+
+/** Baixa a figurinha combinada com o áudio (gera o vídeo antes, se preciso). */
+async function downloadCombo() {
+  if (!state.video) {
+    toast('Gerando a figurinha com áudio… deixe a tela aberta.', 'info', 3000);
+    $('soundCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!(await makeSoundVideo())) return;
+  }
+  const a = document.createElement('a');
+  a.href = state.video.url;
+  a.download = `figurinha-com-audio.${state.video.ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(`Download iniciado: figurinha-com-audio.${state.video.ext} ✅`, 'ok');
+}
+$('btnDownloadCombo').addEventListener('click', downloadCombo);
+$('btnDownloadCombo2').addEventListener('click', downloadCombo);
 $('vidBg').addEventListener('input', () => { if (state.media) drawVideoFrame(...previewCanvas(), sourceAt(0)); });
 $('btnShareVideo').addEventListener('click', async () => {
   if (!state.video) return;
-  const file = new File([state.video.blob], `figurinha-com-som.${state.video.ext}`, { type: state.video.blob.type });
+  const file = new File([state.video.blob], `figurinha-com-audio.${state.video.ext}`, { type: state.video.blob.type });
   try {
     await navigator.share({ files: [file] }); // somente o arquivo (sem texto), senão o WhatsApp ignora o vídeo
   } catch (err) {
