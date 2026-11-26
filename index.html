@@ -431,7 +431,7 @@
     <!-- Figurinha com som: vídeo com áudio embutido para o editor do WhatsApp -->
     <div class="card" id="soundCard">
       <h2>🔊 Figurinha com som (nova função do WhatsApp)</h2>
-      <p class="hint">Gera <b>um único vídeo</b> com a figurinha e o áudio juntos. No WhatsApp, você cria a figurinha a partir desse vídeo e o som vai junto.</p>
+      <p class="hint">Uma figurinha com som do WhatsApp é formada por <b>duas partes</b>: a figurinha <b>.webp</b> (com os dados de figurinha embutidos) + o som <b>.ogg</b> (Opus mono). Baixe as duas juntas no pacote, ou como vídeo para o editor do WhatsApp.</p>
       <div class="editor" style="margin-top:0">
         <div>
           <div class="stage-wrap checker" style="max-width:280px">
@@ -447,7 +447,9 @@
             </div>
           </div>
           <div class="stack">
-            <button class="btn primary" id="btnDownloadCombo" type="button">⬇️ Baixar figurinha com áudio</button>
+            <button class="btn primary" id="btnDownloadPack" type="button">📦 Baixar figurinha com som (.zip)</button>
+            <div class="meta" id="packMeta" style="margin:0"></div>
+            <button class="btn dark" id="btnDownloadCombo" type="button">🎬 Baixar como vídeo (.mp4) para o editor do WhatsApp</button>
             <button class="btn outline" id="btnMakeVideo" type="button">🎬 Só gerar e ver a prévia</button>
             <div class="meta" id="videoMeta" style="margin:0"></div>
             <button class="btn dark" id="btnShareVideo" type="button" hidden>📤 Compartilhar / salvar vídeo</button>
@@ -1416,7 +1418,7 @@ function oggPage(packets, granule, serial, seq, flags) {
 }
 
 async function encodeOggOpus(pcm) {
-  const config = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 48000 };
+  const config = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000 };
   const sup = await AudioEncoder.isConfigSupported(config);
   if (!sup.supported) throw new Error('Opus não suportado');
 
@@ -1519,6 +1521,7 @@ async function prepareStep3() {
     busy('Gerando figurinha…');
     try {
       const r = await exportSticker((msg) => { $('busyText').textContent = msg; });
+      if (r.ext === 'webp') r.blob = await addStickerExif(r.blob); // dados de figurinha (pacote, autor, emoji)
       if (state.sticker) URL.revokeObjectURL(state.sticker.url);
       state.sticker = { ...r, url: URL.createObjectURL(r.blob) };
       state.exportDirty = false;
@@ -1823,6 +1826,94 @@ function previewCanvas() {
   if (!_pc) { const c = document.createElement('canvas'); c.width = c.height = SIZE; _pc = [c, c.getContext('2d', { willReadFrequently: true })]; }
   return _pc;
 }
+
+/* =====================================================================
+   FIGURINHA COM SOM — pacote no mesmo padrão do WhatsApp
+   ---------------------------------------------------------------------
+   No aparelho, uma figurinha com som são DOIS arquivos: o .webp (com um
+   chunk EXIF contendo um JSON com os dados da figurinha) e o som .ogg
+   em Opus mono. A ligação entre eles é feita pelo WhatsApp no envio;
+   aqui geramos as duas partes no padrão e empacotamos num .zip.
+   Formato conforme projetos independentes de engenharia reversa (não
+   há especificação oficial).
+   ===================================================================== */
+
+/** Adiciona o chunk EXIF de figurinha (tag 0x5741 "WA", JSON) ao WebP. */
+async function addStickerExif(blob) {
+  const chunks = (await parseWebP(blob)).filter((c) => c.id !== 'EXIF');
+  const json = textEnc.encode(JSON.stringify({
+    'sticker-pack-id': 'com.figurinhaaudio.' + Date.now().toString(36),
+    'sticker-pack-name': 'Figurinha com Áudio',
+    'sticker-pack-publisher': 'FigurinhaAudio',
+    'emojis': ['🔊'],
+  }));
+  // TIFF little-endian, 1 entrada: tag 0x5741, tipo 7 (UNDEFINED), tamanho, offset 22
+  const head = new Uint8Array([0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00, ...u32(json.length), 0x16, 0x00, 0x00, 0x00]);
+  const exif = concatBytes([head, json]);
+
+  const has = (id) => chunks.some((c) => c.id === id);
+  let vp8x = chunks.find((c) => c.id === 'VP8X');
+  const rest = chunks.filter((c) => c.id !== 'VP8X');
+  const flags = new Uint8Array(10);
+  if (vp8x) flags.set(vp8x.data.subarray(0, 10));
+  else flags.set([0, 0, 0, 0, ...u24(SIZE - 1), ...u24(SIZE - 1)]);
+  flags[0] |= 0x08;                                   // tem EXIF
+  if (has('ALPH') || has('VP8L')) flags[0] |= 0x10;  // tem transparência
+  if (has('ANIM')) flags[0] |= 0x02;                  // é animada
+  const body = concatBytes([riffChunk('VP8X', flags), ...rest.map((c) => riffChunk(c.id, c.data)), riffChunk('EXIF', exif)]);
+  return new Blob([concatBytes([textEnc.encode('RIFF'), new Uint8Array(u32(body.length + 4)), textEnc.encode('WEBP'), body])], { type: 'image/webp' });
+}
+
+/* ---------- ZIP simples (sem compressão), sem bibliotecas ---------- */
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[i] = c >>> 0; }
+  return t;
+})();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC32_TABLE[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+const u16 = (n) => [n & 255, (n >> 8) & 255];
+
+async function buildZip(files /* [{name, blob}] */) {
+  const locals = [], centrals = [];
+  let offset = 0;
+  const d = new Date();
+  const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const name = textEnc.encode(f.name);
+    const crc = crc32(data);
+    const common = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(dosTime), ...u16(dosDate), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)];
+    const local = concatBytes([new Uint8Array([0x50, 0x4B, 0x03, 0x04, ...common]), name, data]);
+    centrals.push(concatBytes([new Uint8Array([0x50, 0x4B, 0x01, 0x02, ...u16(20), ...common, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)]), name]));
+    locals.push(local);
+    offset += local.length;
+  }
+  const central = concatBytes(centrals);
+  const end = new Uint8Array([0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, ...u16(files.length), ...u16(files.length), ...u32(central.length), ...u32(offset), 0, 0]);
+  return new Blob([...locals, central, end], { type: 'application/zip' });
+}
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+$('btnDownloadPack').addEventListener('click', async () => {
+  if (!state.sticker) { toast('A figurinha ainda está sendo gerada.', 'warn'); return; }
+  if (!state.audio) { toast('Adicione um áudio no passo 2 para montar a figurinha com som.', 'warn', 6000); return; }
+  const audioExt = state.audio.name.split('.').pop();
+  const zip = await buildZip([
+    { name: `figurinha-com-som/figurinha.${state.sticker.ext}`, blob: state.sticker.blob },
+    { name: `figurinha-com-som/som.${audioExt}`, blob: state.audio.blob },
+  ]);
+  downloadBlob(zip, 'figurinha-com-som.zip');
+  $('packMeta').textContent = `Pacote: figurinha.${state.sticker.ext} (${fmtKB(state.sticker.blob.size)}) + som.${audioExt} (${fmtKB(state.audio.blob.size)})`;
+  toast('Pacote da figurinha com som baixado ✅', 'ok');
+});
 
 /* ---------- WhatsApp Web (instruções) ---------- */
 const waDialog = $('waDialog');
