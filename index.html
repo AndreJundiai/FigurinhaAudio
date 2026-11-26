@@ -1,0 +1,1649 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#075E54">
+<title>Figurinha com Áudio</title>
+<!--
+  =====================================================================
+  CRIADOR DE FIGURINHAS COM ÁUDIO PARA WHATSAPP
+  ---------------------------------------------------------------------
+  Arquivo único, sem dependências externas e sem backend.
+  APIs nativas usadas:
+    • Canvas API ............ editor 512x512, chroma key, texto meme
+    • ImageDecoder (WebCodecs) quadros de GIF animado (quando existir)
+    • MediaRecorder API ..... gravação do microfone (máx. 10 s)
+    • Web Audio API ......... medidor de volume, decodificação, corte
+    • AudioEncoder (WebCodecs) codificação Opus -> arquivo .ogg
+    • Web Share API ......... envio direto para o WhatsApp (celular)
+
+  Por que dois arquivos?
+    O WhatsApp não aceita áudio embutido em figurinha (.webp). Então o
+    app exporta a figurinha (.webp 512x512) e o áudio (.ogg) separados,
+    para serem enviados em sequência na mesma conversa.
+
+  Como rodar: abra o arquivo no navegador. Para usar o microfone e o
+  compartilhamento direto, sirva em HTTPS (ou http://localhost).
+  =====================================================================
+-->
+<style>
+  /* ---------- Tokens de cor (paleta inspirada no WhatsApp) ---------- */
+  :root {
+    --green: #25D366;
+    --green-dark: #128C7E;
+    --teal: #075E54;
+    --bg: #ECE5DD;
+    --card: #ffffff;
+    --text: #1f2c34;
+    --muted: #667781;
+    --border: #d9d3cc;
+    --danger: #d93025;
+    --warn: #b06000;
+    --bubble: #DCF8C6;
+    --radius: 16px;
+    --shadow: 0 2px 10px rgba(0,0,0,.08);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+    -webkit-tap-highlight-color: transparent;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  button, input, select { font: inherit; }
+
+  /* ---------- Cabeçalho ---------- */
+  header {
+    background: var(--teal);
+    color: #fff;
+    padding: 14px 16px;
+    position: sticky; top: 0; z-index: 20;
+    box-shadow: 0 2px 6px rgba(0,0,0,.2);
+  }
+  .header-inner { max-width: 960px; margin: 0 auto; display: flex; align-items: center; gap: 10px; }
+  header .logo {
+    width: 36px; height: 36px; border-radius: 50%; background: var(--green);
+    display: grid; place-items: center; flex: none;
+  }
+  header h1 { font-size: 1.1rem; margin: 0; font-weight: 700; }
+  header p { margin: 0; font-size: .8rem; opacity: .85; }
+
+  /* ---------- Indicador de passos ---------- */
+  .stepper {
+    max-width: 960px; margin: 14px auto 0; padding: 0 16px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+  }
+  .stepper button {
+    border: 0; background: rgba(255,255,255,.6); color: var(--muted);
+    border-radius: 999px; padding: 8px 6px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: .85rem; font-weight: 600; min-width: 0;
+  }
+  .stepper button .num {
+    width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+    background: #fff; color: var(--muted); font-size: .75rem; flex: none;
+  }
+  .stepper button .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stepper button.active { background: var(--teal); color: #fff; }
+  .stepper button.active .num { background: var(--green); color: #fff; }
+  .stepper button.done .num { background: var(--green); color: #fff; }
+
+  main { max-width: 960px; margin: 0 auto; padding: 14px 16px 40px; }
+  .step { display: none; }
+  .step.active { display: block; animation: fade .25s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  .card {
+    background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow);
+    padding: 16px; margin-bottom: 14px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 1.1rem; color: var(--teal); }
+  .card h3 { margin: 0 0 10px; font-size: .95rem; color: var(--teal); }
+  .hint { color: var(--muted); font-size: .85rem; margin: 0 0 12px; }
+
+  /* ---------- Botões ---------- */
+  .btn {
+    border: 0; border-radius: 999px; padding: 11px 18px; cursor: pointer;
+    font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    background: #eef2f1; color: var(--text); transition: transform .1s, filter .15s, background .15s;
+    text-decoration: none; min-height: 44px;
+  }
+  .btn:active { transform: scale(.97); }
+  .btn:hover { filter: brightness(.97); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn.primary { background: var(--green); color: #fff; }
+  .btn.dark { background: var(--teal); color: #fff; }
+  .btn.outline { background: transparent; border: 2px solid var(--green-dark); color: var(--green-dark); }
+  .btn.danger { background: var(--danger); color: #fff; }
+  .btn.small { padding: 7px 12px; min-height: 36px; font-size: .85rem; }
+  .btn.block { width: 100%; }
+  .btn svg { width: 18px; height: 18px; flex: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .actions { display: flex; gap: 10px; justify-content: space-between; flex-wrap: wrap; margin-top: 4px; }
+  .actions .btn { flex: 1 1 160px; }
+
+  /* ---------- Upload ---------- */
+  .dropzone {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+    border: 2px dashed var(--green-dark); border-radius: var(--radius); padding: 26px 16px;
+    background: #f6fbf8; cursor: pointer; color: var(--teal); gap: 6px;
+    transition: background .15s;
+  }
+  .dropzone.drag { background: #dff5e7; }
+  .dropzone strong { font-size: 1rem; }
+  .dropzone small { color: var(--muted); }
+  .dropzone input { display: none; }
+  .dropzone.compact { padding: 10px; flex-direction: row; gap: 10px; }
+
+  /* ---------- Editor ---------- */
+  .editor { display: grid; gap: 16px; margin-top: 14px; }
+  @media (min-width: 820px) { .editor { grid-template-columns: minmax(0, 420px) 1fr; align-items: start; } }
+
+  .stage-wrap {
+    position: relative; width: 100%; max-width: 420px; margin: 0 auto; aspect-ratio: 1;
+    border-radius: 12px; overflow: hidden; border: 1px solid var(--border);
+  }
+  /* Xadrez para evidenciar transparência */
+  .checker {
+    background-color: #fff;
+    background-image:
+      linear-gradient(45deg, #ddd 25%, transparent 25%), linear-gradient(-45deg, #ddd 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #ddd 75%), linear-gradient(-45deg, transparent 75%, #ddd 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+  }
+  #stage { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+  #stage.grabbing { cursor: grabbing; }
+  #stage.picking { cursor: crosshair; }
+  .stage-badge {
+    position: absolute; left: 8px; top: 8px; background: rgba(7,94,84,.85); color: #fff;
+    font-size: .72rem; padding: 3px 8px; border-radius: 999px; pointer-events: none;
+  }
+  .pick-hint {
+    position: absolute; inset: auto 8px 8px 8px; background: rgba(0,0,0,.75); color: #fff;
+    font-size: .8rem; padding: 6px 10px; border-radius: 8px; text-align: center; pointer-events: none;
+  }
+  .stage-tip { text-align: center; color: var(--muted); font-size: .78rem; margin: 6px 0 0; }
+
+  .control { margin-bottom: 14px; }
+  .control:last-child { margin-bottom: 0; }
+  .control label.lbl { display: flex; justify-content: space-between; font-size: .85rem; font-weight: 600; margin-bottom: 6px; }
+  .control label.lbl span { color: var(--muted); font-weight: 500; }
+  input[type="range"] { width: 100%; accent-color: var(--green-dark); }
+  input[type="text"] {
+    width: 100%; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #fff;
+    text-transform: uppercase;
+  }
+  input[type="text"]:focus { outline: 2px solid var(--green); border-color: transparent; }
+  .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; font-size: .9rem; }
+  .switch input { width: 20px; height: 20px; accent-color: var(--green-dark); }
+  .swatch { width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--border); padding: 0; cursor: pointer; background: none; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  fieldset:disabled { opacity: .5; }
+  .panel { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+
+  /* ---------- Áudio ---------- */
+  .rec-area { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px 0; }
+  .rec-btn {
+    width: 96px; height: 96px; border-radius: 50%; border: 0; cursor: pointer;
+    background: var(--green); color: #fff; display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(37,211,102,.45); transition: transform .1s, background .2s;
+  }
+  .rec-btn svg { width: 40px; height: 40px; }
+  .rec-btn:active { transform: scale(.95); }
+  .rec-btn.recording { background: var(--danger); box-shadow: 0 0 0 0 rgba(217,48,37,.6); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(217,48,37,.55); } 70% { box-shadow: 0 0 0 18px rgba(217,48,37,0); } 100% { box-shadow: 0 0 0 0 rgba(217,48,37,0); } }
+  .timer { font-variant-numeric: tabular-nums; font-size: 1.4rem; font-weight: 700; color: var(--teal); }
+  .progress { width: 100%; max-width: 320px; height: 8px; background: #e6ebea; border-radius: 999px; overflow: hidden; }
+  .progress > div { height: 100%; width: 0%; background: var(--green); transition: width .1s linear; }
+  .meter { width: 100%; max-width: 320px; height: 6px; background: #e6ebea; border-radius: 999px; overflow: hidden; }
+  .meter > div { height: 100%; width: 0%; background: var(--green-dark); transition: width .05s; }
+  .divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .8rem; margin: 14px 0; }
+  .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  audio { width: 100%; }
+  .audio-result { display: none; margin-top: 12px; }
+  .audio-result.show { display: block; }
+  .meta { font-size: .8rem; color: var(--muted); margin: 6px 0 10px; }
+
+  /* ---------- Pré-visualização estilo conversa ---------- */
+  .chat {
+    background: var(--bg); border-radius: 12px; padding: 16px 12px; min-height: 260px;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+    background-image: radial-gradient(rgba(7,94,84,.07) 1px, transparent 1px); background-size: 14px 14px;
+  }
+  .chat img.sticker { width: 180px; height: 180px; object-fit: contain; filter: drop-shadow(0 2px 3px rgba(0,0,0,.15)); }
+  .chat img.sticker.bump { animation: bump .5s ease; }
+  @keyframes bump { 40% { transform: scale(1.08) rotate(-3deg); } }
+  .bubble {
+    background: var(--bubble); border-radius: 10px 0 10px 10px; padding: 8px 10px; max-width: 280px; width: 100%;
+    box-shadow: 0 1px 1px rgba(0,0,0,.1); display: flex; align-items: center; gap: 10px;
+  }
+  .bubble .play {
+    width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--green-dark); color: #fff;
+    display: grid; place-items: center; cursor: pointer; flex: none;
+  }
+  .bubble .wave { flex: 1; height: 4px; background: rgba(7,94,84,.25); border-radius: 2px; position: relative; }
+  .bubble .wave > div { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--green-dark); border-radius: 2px; }
+  .bubble .dur { font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chat .placeholder { margin: auto; color: var(--muted); font-size: .9rem; align-self: center; text-align: center; }
+
+  .result-grid { display: grid; gap: 14px; }
+  @media (min-width: 820px) { .result-grid { grid-template-columns: 1fr 1fr; align-items: start; } }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+  .chip { font-size: .72rem; padding: 3px 8px; border-radius: 999px; background: #eef2f1; color: var(--muted); }
+  .chip.ok { background: #dcf5e5; color: #0b6b3a; }
+  .chip.no { background: #fde7e5; color: #a1251b; }
+
+  .fallback ol { padding-left: 20px; margin: 8px 0 12px; font-size: .9rem; }
+  .fallback li { margin-bottom: 4px; }
+  .stack { display: grid; gap: 8px; }
+
+  /* ---------- Avisos ---------- */
+  .notice { border-radius: 10px; padding: 10px 12px; font-size: .85rem; margin: 0 0 12px; display: flex; gap: 8px; }
+  .notice.warn { background: #fff4e0; color: var(--warn); }
+  .notice.info { background: #e7f3f1; color: var(--teal); }
+  .notice.error { background: #fde7e5; color: #a1251b; }
+  [hidden] { display: none !important; }
+
+  #toasts { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; width: min(92vw, 420px); }
+  .toast {
+    background: #1f2c34; color: #fff; padding: 12px 14px; border-radius: 12px; font-size: .9rem;
+    box-shadow: 0 6px 20px rgba(0,0,0,.25); animation: fade .2s ease; display: flex; gap: 10px; align-items: flex-start;
+  }
+  .toast.error { background: #a1251b; }
+  .toast.ok { background: var(--teal); }
+  .toast.warn { background: #8a4b00; }
+
+  /* Sobreposição de processamento */
+  .busy {
+    position: fixed; inset: 0; background: rgba(7,94,84,.55); z-index: 90; display: grid; place-items: center;
+    backdrop-filter: blur(2px);
+  }
+  .busy-box { background: #fff; border-radius: var(--radius); padding: 20px 24px; text-align: center; min-width: 240px; box-shadow: var(--shadow); }
+  .spinner { width: 40px; height: 40px; border-radius: 50%; border: 4px solid #e6ebea; border-top-color: var(--green); margin: 0 auto 10px; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  dialog { border: 0; border-radius: var(--radius); padding: 0; max-width: min(92vw, 460px); box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  .dialog-body { padding: 18px; }
+  .dialog-body h3 { margin-top: 0; color: var(--teal); }
+  footer { text-align: center; font-size: .75rem; color: var(--muted); padding: 0 16px 24px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="#fff"><path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.6-1.2A9 9 0 1 0 12 3zm-3 7a1.3 1.3 0 1 1 0 2.6A1.3 1.3 0 0 1 9 10zm6 0a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6zm-6.3 4.6h6.6a3.6 3.6 0 0 1-6.6 0z"/></svg>
+    </div>
+    <div>
+      <h1>Figurinha com Áudio</h1>
+      <p>Crie a figurinha, grave o som e mande no WhatsApp</p>
+    </div>
+  </div>
+</header>
+
+<!-- Navegação entre os 3 passos -->
+<nav class="stepper" aria-label="Passos">
+  <button data-go="1" class="active"><span class="num">1</span><span class="lbl">Imagem</span></button>
+  <button data-go="2"><span class="num">2</span><span class="lbl">Áudio</span></button>
+  <button data-go="3"><span class="num">3</span><span class="lbl">Enviar</span></button>
+</nav>
+
+<main>
+  <!-- ============================ PASSO 1 ============================ -->
+  <section class="step active" id="step1" aria-labelledby="t1">
+    <div class="card">
+      <h2 id="t1">1. Escolha ou edite a imagem</h2>
+      <p class="hint">Imagens (PNG, JPG, GIF) ou vídeos curtos (MP4, WebM até 6 segundos).</p>
+
+      <div id="webpWarn" class="notice warn" hidden>
+        ⚠️ Este navegador não consegue gerar arquivos WebP (comum no Safari). A figurinha será exportada como PNG estático. Para figurinhas animadas use Chrome, Edge ou Firefox.
+      </div>
+
+      <label class="dropzone" id="dropzone">
+        <input type="file" id="mediaInput" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+        <strong id="dropTitle">Toque para escolher um arquivo</strong>
+        <small id="dropSub">ou arraste e solte aqui</small>
+      </label>
+
+      <div class="editor" id="editor" hidden>
+        <!-- Área do canvas 512x512 -->
+        <div>
+          <div class="stage-wrap checker">
+            <canvas id="stage" width="512" height="512" aria-label="Pré-visualização da figurinha 512 por 512"></canvas>
+            <span class="stage-badge" id="stageBadge">512 × 512</span>
+            <div class="pick-hint" id="pickHint" hidden>Toque na cor de fundo que deseja remover</div>
+          </div>
+          <p class="stage-tip">Arraste para mover • Pinça ou roda do mouse para zoom</p>
+        </div>
+
+        <!-- Controles -->
+        <div>
+          <div class="panel">
+            <h3>✂️ Enquadramento</h3>
+            <div class="control">
+              <label class="lbl" for="zoom">Zoom <span id="zoomVal">100%</span></label>
+              <input type="range" id="zoom" min="10" max="400" value="100">
+            </div>
+            <div class="row">
+              <button class="btn small" id="btnFit" type="button">Caber inteiro</button>
+              <button class="btn small" id="btnFill" type="button">Preencher</button>
+              <button class="btn small" id="btnCenter" type="button">Centralizar</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>💬 Texto estilo meme</h3>
+            <div class="control">
+              <label class="lbl" for="textTop">Texto do topo</label>
+              <input type="text" id="textTop" maxlength="60" placeholder="EX: QUANDO O PIX CAI" autocomplete="off">
+            </div>
+            <div class="control">
+              <label class="lbl" for="textBottom">Texto da base</label>
+              <input type="text" id="textBottom" maxlength="60" placeholder="EX: AÍ SIM" autocomplete="off">
+            </div>
+            <div class="control">
+              <label class="lbl" for="textSize">Tamanho da fonte <span id="textSizeVal">64px</span></label>
+              <input type="range" id="textSize" min="24" max="110" value="64">
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>🪄 Remover fundo (cor sólida)</h3>
+            <label class="switch"><input type="checkbox" id="chromaOn"> Ativar remoção de cor</label>
+            <fieldset id="chromaSet" disabled style="margin-top:12px">
+              <div class="control row">
+                <input type="color" id="chromaColor" class="swatch" value="#00ff00" aria-label="Cor a remover">
+                <button class="btn small" id="btnPick" type="button">🎯 Escolher no quadro</button>
+                <button class="btn small" id="btnAutoColor" type="button">Detectar automático</button>
+              </div>
+              <div class="control">
+                <label class="lbl" for="tolerance">Tolerância <span id="tolVal">60</span></label>
+                <input type="range" id="tolerance" min="1" max="200" value="60">
+              </div>
+            </fieldset>
+          </div>
+
+          <label class="dropzone compact" for="mediaInput">
+            🔄 <strong style="font-size:.9rem">Trocar arquivo</strong>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <span></span>
+      <button class="btn primary" id="toStep2" type="button" disabled>Próximo: Áudio →</button>
+    </div>
+  </section>
+
+  <!-- ============================ PASSO 2 ============================ -->
+  <section class="step" id="step2" aria-labelledby="t2">
+    <div class="card">
+      <h2 id="t2">2. Grave ou suba o áudio</h2>
+      <p class="hint">Até 10 segundos. O áudio é convertido para <b>.ogg (Opus)</b>, o mesmo formato dos áudios do WhatsApp, quando o navegador permite.</p>
+
+      <div id="micWarn" class="notice warn" hidden></div>
+
+      <div class="rec-area">
+        <button class="rec-btn" id="recBtn" type="button" aria-label="Gravar áudio">
+          <svg viewBox="0 0 24 24" fill="currentColor" id="recIcon"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z"/></svg>
+        </button>
+        <div class="timer" id="recTimer">0,0 s / 10 s</div>
+        <div class="progress" aria-hidden="true"><div id="recProgress"></div></div>
+        <div class="meter" aria-hidden="true" title="Volume do microfone"><div id="recMeter"></div></div>
+        <small class="hint" id="recLabel" style="margin:0">Toque para <b>Gravar Áudio</b></small>
+      </div>
+
+      <div class="divider">ou</div>
+
+      <label class="dropzone compact">
+        <input type="file" id="audioInput" accept="audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/wave,audio/ogg,audio/webm,audio/mp4,audio/x-m4a,audio/aac,.mp3,.wav,.ogg,.opus,.m4a">
+        🎵 <strong style="font-size:.9rem">Subir arquivo de áudio (.mp3 / .wav)</strong>
+      </label>
+
+      <div class="audio-result" id="audioResult">
+        <div class="divider">Áudio pronto</div>
+        <audio id="audioPreview" controls preload="metadata"></audio>
+        <div class="meta" id="audioMeta"></div>
+        <div class="row">
+          <button class="btn small danger" id="btnRemoveAudio" type="button">🗑️ Remover áudio</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn" data-go="1" type="button">← Voltar</button>
+      <button class="btn primary" id="toStep3" type="button">Próximo: Enviar →</button>
+    </div>
+  </section>
+
+  <!-- ============================ PASSO 3 ============================ -->
+  <section class="step" id="step3" aria-labelledby="t3">
+    <div class="result-grid">
+      <div class="card">
+        <h2 id="t3">3. Pré-visualize e envie</h2>
+        <p class="hint">Assim vai aparecer na conversa:</p>
+        <div class="chat" id="chat">
+          <div class="placeholder" id="chatPlaceholder">Gerando figurinha…</div>
+          <img class="sticker" id="stickerPreview" alt="Figurinha gerada" hidden>
+          <div class="bubble" id="audioBubble" hidden>
+            <button class="play" id="bubblePlay" type="button" aria-label="Tocar áudio">▶</button>
+            <div class="wave"><div id="bubbleProg"></div></div>
+            <span class="dur" id="bubbleDur">0:00</span>
+          </div>
+        </div>
+        <div class="meta" id="exportMeta"></div>
+        <button class="btn dark block" id="btnTest" type="button">▶️ Testar Combinação</button>
+      </div>
+
+      <div class="card">
+        <h3>📤 Enviar para o WhatsApp</h3>
+        <div id="shareBox">
+          <button class="btn primary block" id="btnShare" type="button">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.7 15l-1.3 5 5.1-1.3A10 10 0 1 0 12 2zm5.3 14.1c-.2.6-1.3 1.2-1.8 1.3-.5 0-1 .2-3.3-.7-2.8-1.1-4.5-4-4.7-4.2-.1-.2-1.1-1.5-1.1-2.8s.7-2 1-2.3c.2-.2.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.3 0 .5l-.3.5-.4.4c-.1.1-.3.3-.1.6.2.3.8 1.3 1.6 2.1 1.1 1 2 1.3 2.3 1.4.3.1.5.1.6-.1l.9-1c.2-.3.4-.2.6-.1l2 .9c.3.1.5.2.5.3.1.1.1.6-.1 1.2z"/></svg>
+            Enviar figurinha + áudio
+          </button>
+          <p class="hint" style="margin:8px 0 0">Abre a gaveta de compartilhamento do celular. Escolha <b>WhatsApp</b> e o contato.</p>
+          <div class="row" style="margin-top:10px">
+            <button class="btn small outline" id="btnShareSticker" type="button">Só a figurinha</button>
+            <button class="btn small outline" id="btnShareAudio" type="button">Só o áudio</button>
+          </div>
+        </div>
+
+        <div id="shareUnsupported" class="notice info" hidden>
+          💻 Seu navegador não envia arquivos direto para outros apps (normal no computador). Baixe os dois arquivos abaixo e arraste para a conversa no WhatsApp Web.
+        </div>
+
+        <div class="fallback" id="fallback">
+          <div class="divider" id="fallbackDivider">Baixar arquivos</div>
+          <div class="stack">
+            <a class="btn dark" id="dlSticker" download="figurinha.webp" href="#">⬇️ Baixar Figurinha (.webp)</a>
+            <a class="btn dark" id="dlAudio" download="audio.ogg" href="#">⬇️ Baixar Áudio (.ogg)</a>
+            <button class="btn outline" id="btnWaWeb" type="button">🟢 Abrir WhatsApp Web + instruções</button>
+          </div>
+        </div>
+        <div class="chips" id="capChips" aria-label="Recursos do navegador"></div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn" data-go="2" type="button">← Voltar</button>
+      <button class="btn" id="btnRestart" type="button">✨ Nova figurinha</button>
+    </div>
+  </section>
+</main>
+
+<footer>Tudo é processado no seu aparelho — nenhum arquivo é enviado para servidores.</footer>
+
+<!-- Diálogo com instruções do WhatsApp Web -->
+<dialog id="waDialog">
+  <div class="dialog-body">
+    <h3>Como enviar pelo WhatsApp Web</h3>
+    <ol>
+      <li>Baixe a <b>figurinha (.webp)</b> e o <b>áudio</b> com os botões.</li>
+      <li>Abra o WhatsApp Web e entre na conversa desejada.</li>
+      <li>Arraste a <b>figurinha</b> da pasta Downloads para a conversa e envie (ela aparece como figurinha).</li>
+      <li>Em seguida, arraste o <b>áudio</b> e envie.</li>
+    </ol>
+    <p class="hint">Dica: envie a figurinha primeiro e o áudio logo depois, para ficarem juntos.</p>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn" id="waClose" type="button">Fechar</button>
+      <a class="btn primary" id="waOpen" href="https://wa.me/" target="_blank" rel="noopener">Abrir WhatsApp</a>
+    </div>
+  </div>
+</dialog>
+
+<div class="busy" id="busy" hidden>
+  <div class="busy-box">
+    <div class="spinner"></div>
+    <div id="busyText">Processando…</div>
+  </div>
+</div>
+
+<div id="toasts" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+
+/* =====================================================================
+   CONSTANTES E ESTADO GLOBAL
+   ===================================================================== */
+const SIZE = 512;                       // Tamanho exigido pelo WhatsApp
+const MAX_VIDEO_SECONDS = 6;            // Limite de duração da figurinha animada
+const MAX_AUDIO_SECONDS = 10;           // Limite de gravação/áudio
+const STATIC_LIMIT = 100 * 1024;        // WhatsApp: figurinha estática até ~100 KB
+const ANIMATED_LIMIT = 500 * 1024;      // WhatsApp: figurinha animada até ~500 KB
+const MEME_FONT = 'Impact, Haettenschweiler, "Arial Narrow Bold", "Arial Black", sans-serif';
+
+const state = {
+  step: 1,
+  media: null,          // { kind: 'image'|'video'|'frames', el?, frames?, w, h, duration, url? }
+  zoom: 100,            // % relativo ao "caber inteiro"
+  ox: 0, oy: 0,         // deslocamento do centro (px no canvas 512)
+  textTop: '', textBottom: '', textSize: 64,
+  chroma: { on: false, color: [0, 255, 0], tol: 60 },
+  picking: false,
+  dirty: true,          // precisa redesenhar o canvas do editor
+  exportDirty: true,    // precisa gerar a figurinha de novo
+  exporting: false,
+  sticker: null,        // { blob, url, animated, frames }
+  audio: null,          // { blob, url, name, duration, note }
+};
+
+/* Atalhos de DOM */
+const $ = (id) => document.getElementById(id);
+const stage = $('stage');
+const ctx = stage.getContext('2d', { willReadFrequently: true });
+
+/* Detecção de recursos do navegador */
+const support = {
+  webp: (() => { try { const c = document.createElement('canvas'); c.width = c.height = 1; return c.toDataURL('image/webp').startsWith('data:image/webp'); } catch { return false; } })(),
+  imageDecoder: 'ImageDecoder' in window,
+  mediaRecorder: 'MediaRecorder' in window,
+  getUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+  audioEncoder: 'AudioEncoder' in window && 'AudioData' in window,
+  shareFiles: !!(navigator.share && navigator.canShare),
+  secure: window.isSecureContext,
+};
+
+/* =====================================================================
+   UTILITÁRIOS DE INTERFACE: toasts, tela de "processando", formatação
+   ===================================================================== */
+function toast(msg, type = 'info', ms = 4500) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = msg;
+  el.addEventListener('click', () => el.remove());
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+function busy(text) {
+  if (text === false) { $('busy').hidden = true; return; }
+  $('busyText').textContent = text;
+  $('busy').hidden = false;
+}
+const fmtKB = (b) => (b / 1024).toFixed(b < 10240 ? 1 : 0).replace('.', ',') + ' KB';
+const fmtSec = (s) => s.toFixed(1).replace('.', ',') + ' s';
+const fmtClock = (s) => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+const canvasToBlob = (c, type, q) => new Promise((res, rej) =>
+  c.toBlob((b) => (b ? res(b) : rej(new Error('Falha ao converter o canvas.'))), type, q));
+
+/* Erros não tratados viram mensagens amigáveis em vez de falhar em silêncio */
+window.addEventListener('error', (e) => { console.error(e.error || e.message); toast('Ops, algo deu errado: ' + (e.message || 'erro desconhecido'), 'error'); });
+window.addEventListener('unhandledrejection', (e) => { console.error(e.reason); toast('Ops, algo deu errado: ' + (e.reason?.message || e.reason), 'error'); });
+
+/* =====================================================================
+   NAVEGAÇÃO ENTRE PASSOS
+   ===================================================================== */
+function goTo(step) {
+  step = Number(step);
+  if (step > 1 && !state.media) { toast('Escolha uma imagem ou vídeo primeiro.', 'warn'); step = 1; }
+  if (state.recorder) { toast('Termine a gravação antes de mudar de passo.', 'warn'); return; }
+  state.step = step;
+  document.querySelectorAll('.step').forEach((s) => s.classList.toggle('active', s.id === 'step' + step));
+  document.querySelectorAll('.stepper button').forEach((b) => {
+    const n = Number(b.dataset.go);
+    b.classList.toggle('active', n === step);
+    b.classList.toggle('done', n < step);
+  });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  // O vídeo de pré-visualização só roda no passo 1 (economiza bateria)
+  if (state.media?.kind === 'video') { step === 1 ? state.media.el.play().catch(() => {}) : state.media.el.pause(); }
+  if (step !== 3) stopCombo();
+  if (step === 3) prepareStep3();
+}
+document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => goTo(b.dataset.go)));
+$('toStep2').addEventListener('click', () => goTo(2));
+$('toStep3').addEventListener('click', () => goTo(3));
+
+/* =====================================================================
+   MÓDULO A — CARREGAMENTO DE MÍDIA (imagem, GIF animado, vídeo)
+   ===================================================================== */
+const mediaInput = $('mediaInput');
+mediaInput.addEventListener('change', () => { if (mediaInput.files[0]) loadMediaFile(mediaInput.files[0]); mediaInput.value = ''; });
+
+// Arrastar e soltar
+const dz = $('dropzone');
+['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('drag'); }));
+['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('drag'); }));
+dz.addEventListener('drop', (e) => { const f = e.dataTransfer.files[0]; if (f) loadMediaFile(f); });
+
+/** Libera recursos da mídia anterior (URLs, bitmaps, vídeo). */
+function releaseMedia() {
+  const m = state.media;
+  if (!m) return;
+  if (m.kind === 'video') { m.el.pause(); m.el.removeAttribute('src'); m.el.load(); }
+  if (m.frames) m.frames.forEach((f) => f.bmp.close?.());
+  if (m.url) URL.revokeObjectURL(m.url);
+  state.media = null;
+}
+
+async function loadMediaFile(file) {
+  const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+  const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+  if (!isVideo && !isImage) { toast('Formato não suportado. Use PNG, JPG, GIF, MP4 ou WebM.', 'error'); return; }
+  if (file.size > 80 * 1024 * 1024) { toast('Arquivo muito grande (máx. 80 MB).', 'error'); return; }
+
+  busy('Carregando mídia…');
+  try {
+    releaseMedia();
+    let media;
+    if (isVideo) media = await loadVideo(file);
+    else if ((file.type === 'image/gif' || /\.gif$/i.test(file.name)) && support.imageDecoder) media = await loadAnimatedImage(file, 'image/gif');
+    else if ((file.type === 'image/webp' || /\.webp$/i.test(file.name)) && support.imageDecoder) media = await loadAnimatedImage(file, 'image/webp');
+    else media = await loadImage(file);
+
+    state.media = media;
+    resetTransform();
+    $('editor').hidden = false;
+    dz.hidden = true;
+    $('toStep2').disabled = false;
+    $('stageBadge').textContent = media.kind === 'image' ? '512 × 512 • estática' : `512 × 512 • animada (${fmtSec(media.duration)})`;
+    if (file.type === 'image/gif' && !support.imageDecoder) toast('Seu navegador não decodifica GIF animado; usaremos só o primeiro quadro.', 'warn');
+    markChanged();
+  } catch (err) {
+    console.error(err);
+    toast(err.message || 'Não foi possível abrir o arquivo.', 'error', 6000);
+  } finally {
+    busy(false);
+  }
+}
+
+/** Imagem estática (PNG/JPG ou GIF sem suporte a animação). */
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => resolve({ kind: 'image', el: img, w: img.naturalWidth, h: img.naturalHeight, duration: 0, url });
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Imagem inválida ou corrompida.')); };
+    img.src = url;
+  });
+}
+
+/** GIF / WebP animado: decodifica todos os quadros com ImageDecoder (WebCodecs). */
+async function loadAnimatedImage(file, type) {
+  let decoder;
+  try {
+    decoder = new ImageDecoder({ data: await file.arrayBuffer(), type });
+    await decoder.tracks.ready;
+    await decoder.completed;
+    const track = decoder.tracks.selectedTrack;
+    if (!track || track.frameCount <= 1) { decoder.close(); return loadImage(file); }
+
+    const frames = [];
+    let total = 0;
+    for (let i = 0; i < track.frameCount; i++) {
+      const { image } = await decoder.decode({ frameIndex: i });
+      // duração em microssegundos; GIFs com atraso 0 viram 100 ms (padrão dos navegadores)
+      let dur = image.duration ? image.duration / 1000 : 100;
+      if (dur < 20) dur = 100;
+      const bmp = await createImageBitmap(image);
+      image.close();
+      frames.push({ bmp, dur });
+      total += dur;
+      if (total >= MAX_VIDEO_SECONDS * 1000) {
+        if (i < track.frameCount - 1) toast('Animação longa: usaremos apenas os primeiros 6 segundos.', 'warn');
+        break;
+      }
+    }
+    decoder.close();
+    return { kind: 'frames', frames, w: frames[0].bmp.width, h: frames[0].bmp.height, duration: total / 1000 };
+  } catch (err) {
+    console.warn('ImageDecoder falhou, usando imagem estática', err);
+    decoder?.close?.();
+    return loadImage(file);
+  }
+}
+
+/** Vídeo curto (MP4/WebM). Usa até os primeiros 6 segundos. */
+function loadVideo(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.loop = true; v.preload = 'auto';
+    v.setAttribute('playsinline', '');
+    const fail = () => { URL.revokeObjectURL(url); reject(new Error('Não foi possível ler o vídeo. Tente MP4 (H.264) ou WebM.')); };
+    v.onerror = fail;
+    v.onloadeddata = () => {
+      if (!v.videoWidth) return fail();
+      let d = v.duration;
+      if (!isFinite(d) || d <= 0) d = MAX_VIDEO_SECONDS; // vídeos gravados por MediaRecorder às vezes não informam duração
+      if (d > MAX_VIDEO_SECONDS + 0.05) toast(`O vídeo tem ${fmtSec(d)}. Usaremos apenas os primeiros 6 segundos.`, 'warn', 6000);
+      v.play().catch(() => {});
+      resolve({ kind: 'video', el: v, w: v.videoWidth, h: v.videoHeight, duration: Math.min(d, MAX_VIDEO_SECONDS), url });
+    };
+    v.src = url;
+  });
+}
+
+/* =====================================================================
+   MÓDULO A — RENDERIZAÇÃO NO CANVAS (enquadramento, chroma key, texto)
+   ===================================================================== */
+
+/** Escala que faz a mídia "caber inteira" no quadro 512x512. */
+const fitScale = () => state.media ? Math.min(SIZE / state.media.w, SIZE / state.media.h) : 1;
+const currentScale = () => fitScale() * state.zoom / 100;
+
+function resetTransform() { state.zoom = 100; state.ox = 0; state.oy = 0; syncZoomUI(); }
+function syncZoomUI() { $('zoom').value = Math.round(state.zoom); $('zoomVal').textContent = Math.round(state.zoom) + '%'; }
+function markChanged() { state.dirty = true; state.exportDirty = true; }
+
+/** Retorna o quadro atual da mídia para o tempo t (ms). */
+function sourceAt(tMs) {
+  const m = state.media;
+  if (!m) return null;
+  if (m.kind !== 'frames') return m.el;
+  const total = m.duration * 1000;
+  let t = tMs % total, acc = 0;
+  for (const f of m.frames) { acc += f.dur; if (t < acc) return f.bmp; }
+  return m.frames[m.frames.length - 1].bmp;
+}
+
+/**
+ * Desenha a composição completa em um contexto 512x512:
+ *  1) mídia com zoom/deslocamento  2) remoção de cor  3) texto meme
+ */
+function renderComposite(c, source, { chroma = true, text = true } = {}) {
+  c.clearRect(0, 0, SIZE, SIZE);
+  if (source) {
+    const m = state.media, s = currentScale();
+    c.save();
+    c.imageSmoothingQuality = 'high';
+    c.translate(SIZE / 2 + state.ox, SIZE / 2 + state.oy);
+    c.drawImage(source, -m.w * s / 2, -m.h * s / 2, m.w * s, m.h * s);
+    c.restore();
+  }
+  if (chroma && state.chroma.on) applyChromaKey(c);
+  if (text) {
+    drawCaption(c, state.textTop, 'top');
+    drawCaption(c, state.textBottom, 'bottom');
+  }
+}
+
+/**
+ * Chroma key simples: pixels próximos da cor escolhida (distância RGB
+ * menor que a tolerância) ficam transparentes; uma faixa de 35% acima
+ * da tolerância recebe transparência parcial para suavizar as bordas.
+ */
+function applyChromaKey(c) {
+  const img = c.getImageData(0, 0, SIZE, SIZE);
+  const d = img.data;
+  const [kr, kg, kb] = state.chroma.color;
+  const tol = state.chroma.tol, tol2 = tol * tol, soft = tol * 1.35, soft2 = soft * soft;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue;
+    const dr = d[i] - kr, dg = d[i + 1] - kg, db = d[i + 2] - kb;
+    const dist2 = dr * dr + dg * dg + db * db;
+    if (dist2 < tol2) d[i + 3] = 0;
+    else if (dist2 < soft2) d[i + 3] = Math.round(d[i + 3] * (Math.sqrt(dist2) - tol) / (soft - tol));
+  }
+  c.putImageData(img, 0, 0);
+}
+
+/** Quebra o texto em linhas que caibam na largura máxima. */
+function wrapText(c, text, maxW) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (c.measureText(test).width <= maxW || !line) line = test;
+    else { lines.push(line); line = w; }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+/** Texto estilo meme: Impact, branco, borda preta; reduz a fonte até caber. */
+function drawCaption(c, raw, pos) {
+  const text = (raw || '').trim().toUpperCase();
+  if (!text) return;
+  const maxW = SIZE - 28;
+  let fs = state.textSize, lines;
+  for (; fs >= 18; fs -= 2) {
+    c.font = `900 ${fs}px ${MEME_FONT}`;
+    lines = wrapText(c, text, maxW);
+    if (lines.length <= 3 && lines.every((l) => c.measureText(l).width <= maxW)) break;
+  }
+  c.save();
+  c.textAlign = 'center';
+  c.textBaseline = 'top';
+  c.lineJoin = 'round';
+  c.miterLimit = 2;
+  c.lineWidth = Math.max(4, fs / 6.5);
+  c.strokeStyle = '#000';
+  c.fillStyle = '#fff';
+  const lh = fs * 1.05;
+  const total = lines.length * lh;
+  const y0 = pos === 'top' ? 14 : SIZE - 14 - total;
+  lines.forEach((l, i) => {
+    c.strokeText(l, SIZE / 2, y0 + i * lh);
+    c.fillText(l, SIZE / 2, y0 + i * lh);
+  });
+  c.restore();
+}
+
+/* Loop de desenho do editor: redesenha quando algo muda ou quando a mídia é animada. */
+const t0 = performance.now();
+function editorLoop() {
+  const m = state.media;
+  if (m && state.step === 1 && !state.exporting) {
+    if (m.kind === 'video' && m.el.currentTime > m.duration) m.el.currentTime = 0; // limita o loop aos 6 s
+    if (state.dirty || m.kind !== 'image') {
+      renderComposite(ctx, sourceAt(performance.now() - t0));
+      state.dirty = false;
+    }
+  }
+  requestAnimationFrame(editorLoop);
+}
+requestAnimationFrame(editorLoop);
+
+/* ---------- Interação com o canvas: arrastar, pinça, roda do mouse ---------- */
+const pointers = new Map();
+let pinch = null;
+function toCanvasXY(e) {
+  const r = stage.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * SIZE / r.width, y: (e.clientY - r.top) * SIZE / r.height };
+}
+stage.addEventListener('pointerdown', (e) => {
+  if (!state.media) return;
+  const p = toCanvasXY(e);
+  if (state.picking) { pickColorAt(p); return; }
+  stage.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, p);
+  stage.classList.add('grabbing');
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: state.zoom };
+  }
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId), p = toCanvasXY(e);
+  pointers.set(e.pointerId, p);
+  if (pointers.size === 1) {
+    state.ox += p.x - prev.x; state.oy += p.y - prev.y;
+  } else if (pointers.size === 2 && pinch) {
+    const [a, b] = [...pointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    state.zoom = clampZoom(pinch.zoom * dist / pinch.dist);
+    state.ox += (p.x - prev.x) / 2; state.oy += (p.y - prev.y) / 2;
+    syncZoomUI();
+  }
+  markChanged();
+});
+const endPointer = (e) => {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  if (!pointers.size) stage.classList.remove('grabbing');
+};
+stage.addEventListener('pointerup', endPointer);
+stage.addEventListener('pointercancel', endPointer);
+stage.addEventListener('wheel', (e) => {
+  if (!state.media) return;
+  e.preventDefault();
+  state.zoom = clampZoom(state.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08));
+  syncZoomUI(); markChanged();
+}, { passive: false });
+const clampZoom = (z) => Math.min(400, Math.max(10, z));
+
+/* ---------- Controles de enquadramento ---------- */
+$('zoom').addEventListener('input', (e) => { state.zoom = Number(e.target.value); $('zoomVal').textContent = state.zoom + '%'; markChanged(); });
+$('btnFit').addEventListener('click', () => { resetTransform(); markChanged(); });
+$('btnFill').addEventListener('click', () => {
+  const m = state.media; if (!m) return;
+  state.zoom = clampZoom(100 * Math.max(SIZE / m.w, SIZE / m.h) / fitScale());
+  state.ox = state.oy = 0; syncZoomUI(); markChanged();
+});
+$('btnCenter').addEventListener('click', () => { state.ox = state.oy = 0; markChanged(); });
+
+/* ---------- Texto ---------- */
+$('textTop').addEventListener('input', (e) => { state.textTop = e.target.value; markChanged(); });
+$('textBottom').addEventListener('input', (e) => { state.textBottom = e.target.value; markChanged(); });
+$('textSize').addEventListener('input', (e) => { state.textSize = Number(e.target.value); $('textSizeVal').textContent = state.textSize + 'px'; markChanged(); });
+
+/* ---------- Remoção de fundo ---------- */
+const hexToRgb = (h) => [1, 3, 5].map((i) => parseInt(h.substr(i, 2), 16));
+const rgbToHex = (rgb) => '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
+function setChromaColor(rgb) { state.chroma.color = rgb; $('chromaColor').value = rgbToHex(rgb); markChanged(); }
+
+$('chromaOn').addEventListener('change', (e) => {
+  state.chroma.on = e.target.checked;
+  $('chromaSet').disabled = !e.target.checked;
+  if (e.target.checked && $('chromaColor').value === '#00ff00') autoDetectColor(); // sugere a cor do canto
+  markChanged();
+});
+$('chromaColor').addEventListener('input', (e) => setChromaColor(hexToRgb(e.target.value)));
+$('tolerance').addEventListener('input', (e) => { state.chroma.tol = Number(e.target.value); $('tolVal').textContent = e.target.value; markChanged(); });
+$('btnPick').addEventListener('click', () => setPicking(!state.picking));
+$('btnAutoColor').addEventListener('click', autoDetectColor);
+
+function setPicking(on) {
+  state.picking = on;
+  stage.classList.toggle('picking', on);
+  $('pickHint').hidden = !on;
+  $('btnPick').textContent = on ? '✖ Cancelar' : '🎯 Escolher no quadro';
+}
+
+/** Conta-gotas: lê a cor do pixel na imagem original (sem chroma nem texto). */
+function pickColorAt(p) {
+  const tmp = document.createElement('canvas');
+  tmp.width = tmp.height = SIZE;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  renderComposite(tctx, sourceAt(performance.now() - t0), { chroma: false, text: false });
+  const px = tctx.getImageData(Math.min(SIZE - 1, Math.max(0, Math.floor(p.x))), Math.min(SIZE - 1, Math.max(0, Math.floor(p.y))), 1, 1).data;
+  setPicking(false);
+  if (px[3] < 10) { toast('Esse ponto já é transparente. Toque sobre a imagem.', 'warn'); return; }
+  setChromaColor([px[0], px[1], px[2]]);
+  toast('Cor selecionada! Ajuste a tolerância se precisar.', 'ok', 2500);
+}
+
+/** Detecção automática: média dos 4 cantos da mídia original. */
+function autoDetectColor() {
+  const m = state.media; if (!m) return;
+  const src = sourceAt(performance.now() - t0);
+  const c = document.createElement('canvas');
+  c.width = m.w; c.height = m.h;
+  const cc = c.getContext('2d', { willReadFrequently: true });
+  cc.drawImage(src, 0, 0, m.w, m.h);
+  const pts = [[1, 1], [m.w - 2, 1], [1, m.h - 2], [m.w - 2, m.h - 2]];
+  const sum = [0, 0, 0];
+  pts.forEach(([x, y]) => { const d = cc.getImageData(Math.max(0, x), Math.max(0, y), 1, 1).data; sum[0] += d[0]; sum[1] += d[1]; sum[2] += d[2]; });
+  setChromaColor(sum.map((v) => Math.round(v / 4)));
+}
+
+/* =====================================================================
+   MÓDULO C (parte 1) — CODIFICADOR DE WEBP ANIMADO (sem bibliotecas)
+   ---------------------------------------------------------------------
+   canvas.toBlob('image/webp') só gera imagens estáticas. Para animar,
+   codificamos cada quadro como WebP e "empacotamos" os quadros em um
+   contêiner RIFF animado (chunks VP8X + ANIM + ANMF), conforme a
+   especificação oficial do formato WebP.
+   ===================================================================== */
+const textEnc = new TextEncoder();
+const u24 = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255];
+const u32 = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255];
+
+function concatBytes(parts) {
+  const len = parts.reduce((s, p) => s + p.length, 0);
+  const out = new Uint8Array(len);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+/** Cria um chunk RIFF: FourCC + tamanho (LE) + dados + padding par. */
+function riffChunk(id, data) {
+  const out = new Uint8Array(8 + data.length + (data.length & 1));
+  out.set(textEnc.encode(id), 0);
+  out.set(u32(data.length), 4);
+  out.set(data, 8);
+  return out;
+}
+/** Lê os chunks de um arquivo WebP estático gerado pelo navegador. */
+async function parseWebP(blob) {
+  const b = new Uint8Array(await blob.arrayBuffer());
+  const tag = (o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WEBP') throw new Error('O navegador não gerou um WebP válido.');
+  const chunks = [];
+  let o = 12;
+  while (o + 8 <= b.length) {
+    const id = tag(o);
+    const size = b[o + 4] | (b[o + 5] << 8) | (b[o + 6] << 16) | (b[o + 7] << 24);
+    chunks.push({ id, data: b.subarray(o + 8, o + 8 + size) });
+    o += 8 + size + (size & 1);
+  }
+  return chunks;
+}
+/** Monta o WebP animado a partir dos quadros [{chunks, dur}]. */
+function buildAnimatedWebP(frames, w, h) {
+  const parts = [
+    riffChunk('VP8X', new Uint8Array([0x12, 0, 0, 0, ...u24(w - 1), ...u24(h - 1)])), // flags: animação + alfa
+    riffChunk('ANIM', new Uint8Array([0, 0, 0, 0, 0, 0])),                              // fundo transparente, loop infinito
+  ];
+  for (const f of frames) {
+    // Cabeçalho do quadro: X/2, Y/2, largura-1, altura-1, duração(ms), flags (0x02 = substituir, sem mesclar)
+    const head = new Uint8Array([...u24(0), ...u24(0), ...u24(w - 1), ...u24(h - 1), ...u24(Math.max(10, Math.min(0xFFFFFF, f.dur))), 0x02]);
+    const bitstream = f.chunks.filter((c) => c.id === 'ALPH' || c.id === 'VP8 ' || c.id === 'VP8L').map((c) => riffChunk(c.id, c.data));
+    parts.push(riffChunk('ANMF', concatBytes([head, ...bitstream])));
+  }
+  const body = concatBytes(parts);
+  return new Blob([concatBytes([textEnc.encode('RIFF'), new Uint8Array(u32(body.length + 4)), textEnc.encode('WEBP'), body])], { type: 'image/webp' });
+}
+
+/** Busca no vídeo e espera o quadro ficar disponível. */
+function seekVideo(v, t) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; v.removeEventListener('seeked', finish); resolve(); };
+    v.addEventListener('seeked', finish);
+    setTimeout(finish, 2000); // segurança caso o evento não dispare
+    v.currentTime = t;
+  });
+}
+
+/**
+ * Gera a figurinha final.
+ *  • Estática: WebP com qualidade reduzida até caber em ~100 KB.
+ *  • Animada: captura quadros (12 fps para vídeo), tenta combinações de
+ *    qualidade/fps até caber em ~500 KB.
+ */
+async function exportSticker(progress) {
+  const m = state.media;
+  const out = document.createElement('canvas');
+  out.width = out.height = SIZE;
+  const octx = out.getContext('2d', { willReadFrequently: true });
+
+  // ---- Sem suporte a WebP (ex.: Safari): PNG estático como alternativa ----
+  if (!support.webp) {
+    renderComposite(octx, m.kind === 'frames' ? m.frames[0].bmp : m.el);
+    const blob = await canvasToBlob(out, 'image/png');
+    return { blob, animated: false, frames: 1, ext: 'png' };
+  }
+
+  // ---- Estática ----
+  if (m.kind === 'image') {
+    renderComposite(octx, m.el);
+    let best = null;
+    for (const q of [0.92, 0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25]) {
+      const blob = await canvasToBlob(out, 'image/webp', q);
+      best = blob;
+      if (blob.size <= STATIC_LIMIT) break;
+    }
+    return { blob: best, animated: false, frames: 1, ext: 'webp' };
+  }
+
+  // ---- Animada: 1) captura dos quadros já compostos ----
+  const captured = []; // { bmp, dur }
+  state.exporting = true;
+  try {
+    if (m.kind === 'video') {
+      const v = m.el, fps = 12;
+      v.pause();
+      const n = Math.max(2, Math.min(72, Math.round(m.duration * fps)));
+      for (let i = 0; i < n; i++) {
+        progress?.(`Capturando quadros… ${i + 1}/${n}`);
+        await seekVideo(v, Math.min(i / fps, Math.max(0, m.duration - 0.01)));
+        renderComposite(octx, v);
+        captured.push({ bmp: await createImageBitmap(out), dur: 1000 / fps });
+      }
+    } else {
+      for (let i = 0; i < m.frames.length; i++) {
+        progress?.(`Preparando quadros… ${i + 1}/${m.frames.length}`);
+        renderComposite(octx, m.frames[i].bmp);
+        captured.push({ bmp: await createImageBitmap(out), dur: m.frames[i].dur });
+        if (i % 5 === 0) await nextFrame();
+      }
+    }
+  } finally {
+    state.exporting = false;
+    state.dirty = true;
+    if (m.kind === 'video' && state.step === 1) m.el.play().catch(() => {});
+  }
+
+  // ---- 2) codificação com redução progressiva até caber no limite ----
+  // step = pular quadros (1 = todos, 2 = metade...), q = qualidade WebP
+  const attempts = [{ step: 1, q: 0.8 }, { step: 1, q: 0.6 }, { step: 1, q: 0.45 }, { step: 2, q: 0.5 }, { step: 2, q: 0.35 }, { step: 3, q: 0.3 }, { step: 4, q: 0.2 }];
+  let best = null;
+  for (let a = 0; a < attempts.length; a++) {
+    const { step, q } = attempts[a];
+    const frames = [];
+    let carry = 0; // acumula a fração de milissegundos para não perder tempo total
+    for (let i = 0; i < captured.length; i += step) {
+      const group = captured.slice(i, i + step);
+      const exact = group.reduce((s, f) => s + f.dur, 0) + carry;
+      const dur = Math.round(exact);
+      carry = exact - dur;
+      octx.clearRect(0, 0, SIZE, SIZE);
+      octx.drawImage(captured[i].bmp, 0, 0);
+      const blob = await canvasToBlob(out, 'image/webp', q);
+      frames.push({ chunks: await parseWebP(blob), dur });
+      progress?.(`Codificando WebP animado (tentativa ${a + 1})… ${frames.length}/${Math.ceil(captured.length / step)}`);
+    }
+    const blob = buildAnimatedWebP(frames, SIZE, SIZE);
+    if (!best || blob.size < best.blob.size) best = { blob, frames: frames.length };
+    if (blob.size <= ANIMATED_LIMIT) { best = { blob, frames: frames.length }; break; }
+  }
+  captured.forEach((f) => f.bmp.close?.());
+  return { blob: best.blob, animated: true, frames: best.frames, ext: 'webp' };
+}
+
+/* =====================================================================
+   MÓDULO B — ESTÚDIO DE ÁUDIO
+   ===================================================================== */
+
+/* ---------- Avisos de compatibilidade do microfone ---------- */
+(function checkMic() {
+  const w = $('micWarn');
+  if (!support.secure) { w.hidden = false; w.textContent = '🔒 A gravação exige conexão segura (HTTPS ou localhost). Abra este app por um endereço https:// ou use o upload de arquivo.'; }
+  else if (!support.getUserMedia || !support.mediaRecorder) { w.hidden = false; w.textContent = '🎙️ Este navegador não permite gravar áudio. Atualize o navegador ou use o upload de arquivo.'; }
+})();
+
+/** Escolhe o melhor formato de gravação suportado (OGG primeiro, como pede o WhatsApp). */
+function pickRecorderMime() {
+  const opts = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm'];
+  return opts.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+}
+
+/** Traduz erros do getUserMedia para mensagens claras. */
+function micErrorMessage(err) {
+  switch (err?.name) {
+    case 'NotAllowedError':
+    case 'PermissionDeniedError':
+    case 'SecurityError':
+      return 'Permissão do microfone negada. Toque no ícone de cadeado/configurações ao lado do endereço, permita o microfone e tente de novo.';
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+      return 'Nenhum microfone encontrado. Conecte um microfone ou use o upload de arquivo.';
+    case 'NotReadableError':
+    case 'TrackStartError':
+      return 'O microfone está sendo usado por outro aplicativo. Feche-o e tente novamente.';
+    case 'OverconstrainedError':
+      return 'O microfone não atende às configurações pedidas.';
+    default:
+      return 'Não foi possível acessar o microfone: ' + (err?.message || err);
+  }
+}
+
+const recBtn = $('recBtn');
+recBtn.addEventListener('click', () => (state.recorder ? stopRecording() : startRecording()));
+
+async function startRecording() {
+  if (!support.secure) { toast('A gravação precisa de HTTPS ou localhost. Use o upload de arquivo.', 'error', 6000); return; }
+  if (!support.getUserMedia || !support.mediaRecorder) { toast('Seu navegador não suporta gravação de áudio. Use o upload de arquivo.', 'error', 6000); return; }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (err) {
+    toast(micErrorMessage(err), 'error', 8000);
+    return;
+  }
+
+  const mime = pickRecorderMime();
+  let rec;
+  try {
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    toast('Não foi possível iniciar o gravador: ' + err.message, 'error');
+    return;
+  }
+
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onerror = (e) => toast('Erro durante a gravação: ' + (e.error?.message || 'desconhecido'), 'error');
+  rec.onstop = async () => {
+    cleanupRecording(stream);
+    const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
+    if (blob.size < 500) { toast('A gravação ficou vazia. Tente novamente.', 'warn'); return; }
+    await handleAudio(blob, 'gravacao');
+  };
+
+  // Medidor de volume (Web Audio API)
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const analyser = ac.createAnalyser();
+    analyser.fftSize = 512;
+    ac.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Uint8Array(analyser.fftSize);
+    state.meter = { ac, raf: 0 };
+    const tick = () => {
+      analyser.getByteTimeDomainData(buf);
+      let peak = 0;
+      for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+      $('recMeter').style.width = Math.min(100, peak / 128 * 180) + '%';
+      state.meter.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (e) { console.warn('Medidor indisponível', e); }
+
+  state.recorder = rec;
+  state.recStart = performance.now();
+  rec.start(250);
+  recBtn.classList.add('recording');
+  recBtn.setAttribute('aria-label', 'Parar gravação');
+  $('recIcon').innerHTML = '<rect x="6" y="6" width="12" height="12" rx="2"/>';
+  $('recLabel').innerHTML = 'Gravando… toque para <b>parar</b>';
+
+  // Cronômetro + parada automática aos 10 s
+  state.recTimer = setInterval(() => {
+    const s = Math.min(MAX_AUDIO_SECONDS, (performance.now() - state.recStart) / 1000);
+    $('recTimer').textContent = `${fmtSec(s)} / 10 s`;
+    $('recProgress').style.width = (s / MAX_AUDIO_SECONDS * 100) + '%';
+    if (s >= MAX_AUDIO_SECONDS) { stopRecording(); toast('Limite de 10 segundos atingido.', 'info', 2500); }
+  }, 100);
+}
+
+function stopRecording() {
+  const rec = state.recorder;
+  if (!rec) return;
+  clearInterval(state.recTimer);
+  state.recorder = null;
+  if (rec.state !== 'inactive') rec.stop();
+}
+
+function cleanupRecording(stream) {
+  stream.getTracks().forEach((t) => t.stop());
+  if (state.meter) { cancelAnimationFrame(state.meter.raf); state.meter.ac.close().catch(() => {}); state.meter = null; }
+  recBtn.classList.remove('recording');
+  recBtn.setAttribute('aria-label', 'Gravar áudio');
+  $('recIcon').innerHTML = '<path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z"/>';
+  $('recLabel').innerHTML = 'Toque para <b>Gravar Áudio</b> novamente';
+  $('recMeter').style.width = '0%';
+}
+
+/* ---------- Upload de áudio ---------- */
+$('audioInput').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (!f.type.startsWith('audio/') && !/\.(mp3|wav|ogg|opus|m4a|aac|webm)$/i.test(f.name)) { toast('Escolha um arquivo de áudio (.mp3 ou .wav).', 'error'); return; }
+  if (f.size > 30 * 1024 * 1024) { toast('Arquivo de áudio muito grande (máx. 30 MB).', 'error'); return; }
+  await handleAudio(f, f.name.replace(/\.[^.]+$/, '') || 'audio');
+});
+
+/**
+ * Processa qualquer áudio (gravado ou enviado):
+ *  1) decodifica (Web Audio API, já reamostrando para 48 kHz)
+ *  2) converte para mono e corta em 10 s
+ *  3) codifica em Opus dentro de um .ogg (WebCodecs + muxer próprio)
+ *  Se a codificação Opus não existir no navegador, usa o original
+ *  (quando tiver até 10 s) ou um WAV cortado.
+ */
+async function handleAudio(blob, baseName) {
+  busy('Otimizando áudio…');
+  try {
+    let decoded = null;
+    try {
+      const actx = new OfflineAudioContext(1, 1, 48000);
+      decoded = await actx.decodeAudioData(await blob.arrayBuffer());
+    } catch (err) {
+      console.warn('decodeAudioData falhou', err);
+    }
+
+    let result;
+    if (!decoded) {
+      // Não conseguimos decodificar: usa o arquivo como está (se for curto não temos como saber)
+      result = { blob, ext: extFromMime(blob.type, blob.name), duration: null, note: 'arquivo original (o navegador não conseguiu analisar o áudio)' };
+    } else {
+      const trimmed = decoded.duration > MAX_AUDIO_SECONDS + 0.05;
+      if (trimmed) toast(`O áudio tem ${fmtSec(decoded.duration)}; usaremos os primeiros 10 segundos.`, 'warn', 6000);
+      const pcm = toMono(decoded, Math.min(decoded.length, MAX_AUDIO_SECONDS * 48000));
+      const duration = pcm.length / 48000;
+
+      if (support.audioEncoder) {
+        try {
+          const ogg = await encodeOggOpus(pcm);
+          result = { blob: ogg, ext: 'ogg', duration, note: 'OGG Opus (formato de áudio do WhatsApp)' };
+        } catch (err) { console.warn('Codificação Opus falhou', err); }
+      }
+      if (!result) {
+        if (!trimmed && /ogg|mpeg|mp3|mp4|m4a|aac/.test(blob.type)) result = { blob, ext: extFromMime(blob.type, blob.name), duration, note: 'formato original (seu navegador não codifica OGG)' };
+        else result = { blob: encodeWav(pcm, 48000), ext: 'wav', duration, note: 'WAV (seu navegador não codifica OGG)' };
+      }
+    }
+    setAudio(result, baseName);
+  } catch (err) {
+    console.error(err);
+    toast('Não foi possível processar o áudio: ' + err.message, 'error', 6000);
+  } finally {
+    busy(false);
+  }
+}
+
+function extFromMime(type = '', name = '') {
+  const fromName = (name.match(/\.([a-z0-9]+)$/i) || [])[1];
+  if (fromName) return fromName.toLowerCase();
+  if (type.includes('ogg')) return 'ogg';
+  if (type.includes('mpeg') || type.includes('mp3')) return 'mp3';
+  if (type.includes('mp4') || type.includes('aac') || type.includes('m4a')) return 'm4a';
+  if (type.includes('wav')) return 'wav';
+  return 'webm';
+}
+
+/** Mistura os canais em mono e corta no número de amostras desejado. */
+function toMono(buf, length) {
+  const out = new Float32Array(length);
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    const data = buf.getChannelData(ch);
+    for (let i = 0; i < length; i++) out[i] += data[i] / buf.numberOfChannels;
+  }
+  // Pequeno fade-out de 15 ms para evitar "clique" no corte
+  const fade = Math.min(length, 720);
+  for (let i = 0; i < fade; i++) out[length - 1 - i] *= i / fade;
+  return out;
+}
+
+/** WAV PCM 16 bits mono (alternativa universal). */
+function encodeWav(pcm, rate) {
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE');
+  w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) { const s = Math.max(-1, Math.min(1, pcm[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7FFF, true); }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+/* ---------- Codificador OGG/Opus (WebCodecs AudioEncoder + muxer Ogg) ---------- */
+const OGG_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let r = i << 24;
+    for (let j = 0; j < 8; j++) r = (r & 0x80000000) ? ((r << 1) ^ 0x04C11DB7) : (r << 1);
+    t[i] = r >>> 0;
+  }
+  return t;
+})();
+function oggCrc(bytes) {
+  let c = 0;
+  for (let i = 0; i < bytes.length; i++) c = ((c << 8) ^ OGG_CRC_TABLE[((c >>> 24) ^ bytes[i]) & 255]) >>> 0;
+  return c;
+}
+/** Monta uma página Ogg com um ou mais pacotes. */
+function oggPage(packets, granule, serial, seq, flags) {
+  const segs = [];
+  for (const p of packets) { let L = p.length; while (L >= 255) { segs.push(255); L -= 255; } segs.push(L); }
+  const dataLen = packets.reduce((s, p) => s + p.length, 0);
+  const page = new Uint8Array(27 + segs.length + dataLen);
+  const dv = new DataView(page.buffer);
+  page.set([0x4F, 0x67, 0x67, 0x53], 0); // "OggS"
+  page[4] = 0;          // versão
+  page[5] = flags;      // 0x02 = início do fluxo, 0x04 = fim do fluxo
+  dv.setUint32(6, granule % 0x100000000, true);
+  dv.setUint32(10, Math.floor(granule / 0x100000000), true);
+  dv.setUint32(14, serial, true);
+  dv.setUint32(18, seq, true);
+  dv.setUint32(22, 0, true);
+  page[26] = segs.length;
+  page.set(segs, 27);
+  let o = 27 + segs.length;
+  for (const p of packets) { page.set(p, o); o += p.length; }
+  dv.setUint32(22, oggCrc(page), true);
+  return page;
+}
+
+async function encodeOggOpus(pcm) {
+  const config = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 48000 };
+  const sup = await AudioEncoder.isConfigSupported(config);
+  if (!sup.supported) throw new Error('Opus não suportado');
+
+  const packets = [];
+  let description = null, encErr = null;
+  const encoder = new AudioEncoder({
+    output: (chunk, meta) => {
+      const d = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(d);
+      packets.push({ data: d, samples: chunk.duration ? Math.round(chunk.duration * 48000 / 1e6) : 960 });
+      if (meta?.decoderConfig?.description) description = meta.decoderConfig.description;
+    },
+    error: (e) => { encErr = e; },
+  });
+  encoder.configure(config);
+  const CH = 4800; // envia em blocos de 100 ms
+  for (let i = 0; i < pcm.length; i += CH) {
+    const slice = pcm.slice(i, i + CH);
+    const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: slice.length, numberOfChannels: 1, timestamp: Math.round(i * 1e6 / 48000), data: slice });
+    encoder.encode(ad);
+    ad.close();
+  }
+  await encoder.flush();
+  encoder.close();
+  if (encErr) throw encErr;
+  if (!packets.length) throw new Error('Nenhum pacote Opus gerado');
+
+  // Pre-skip: usa o valor informado pelo codificador (OpusHead), senão o padrão do libopus (312)
+  let preSkip = 312;
+  if (description) {
+    const d = description instanceof ArrayBuffer ? new Uint8Array(description) : new Uint8Array(description.buffer, description.byteOffset, description.byteLength);
+    if (d.length >= 12 && String.fromCharCode(...d.subarray(0, 8)) === 'OpusHead') preSkip = d[10] | (d[11] << 8);
+  }
+
+  const head = new Uint8Array(19);
+  head.set(textEnc.encode('OpusHead'), 0);
+  head[8] = 1; head[9] = 1;                       // versão, canais
+  head[10] = preSkip & 255; head[11] = preSkip >> 8;
+  head.set(u32(48000), 12);                       // taxa original
+  // ganho = 0, mapeamento = 0
+  const vendor = textEnc.encode('FigurinhaAudio');
+  const tags = concatBytes([textEnc.encode('OpusTags'), new Uint8Array(u32(vendor.length)), vendor, new Uint8Array(u32(0))]);
+
+  const serial = (Math.random() * 0xFFFFFFFF) >>> 0;
+  const pages = [oggPage([head], 0, serial, 0, 0x02), oggPage([tags], 0, serial, 1, 0)];
+  let seq = 2, granule = preSkip, group = [], segCount = 0;
+  const finalGranule = preSkip + pcm.length;
+  for (let i = 0; i < packets.length; i++) {
+    const p = packets[i];
+    const segs = Math.floor(p.data.length / 255) + 1;
+    if (group.length && (segCount + segs > 255 || group.length >= 50)) {
+      pages.push(oggPage(group, granule, serial, seq++, 0));
+      group = []; segCount = 0;
+    }
+    group.push(p.data); segCount += segs; granule += p.samples;
+  }
+  pages.push(oggPage(group, Math.min(granule, finalGranule), serial, seq, 0x04));
+  return new Blob(pages, { type: 'audio/ogg' });
+}
+
+/* ---------- Estado do áudio na interface ---------- */
+function setAudio(result, baseName) {
+  clearAudio(true);
+  const name = `${(baseName || 'audio').replace(/[^\w-]+/g, '_')}.${result.ext}`;
+  const type = result.ext === 'ogg' ? 'audio/ogg' : result.ext === 'wav' ? 'audio/wav' : result.ext === 'mp3' ? 'audio/mpeg' : (result.blob.type || 'audio/webm');
+  const blob = result.blob.type === type ? result.blob : new Blob([result.blob], { type });
+  state.audio = { blob, url: URL.createObjectURL(blob), name, duration: result.duration };
+  $('audioPreview').src = state.audio.url;
+  $('audioResult').classList.add('show');
+  $('audioMeta').textContent = `${name} • ${result.duration ? fmtSec(result.duration) : 'duração desconhecida'} • ${fmtKB(blob.size)} • ${result.note}`;
+  $('recTimer').textContent = `${result.duration ? fmtSec(result.duration) : '—'} / 10 s`;
+  toast('Áudio pronto! 🎧', 'ok', 2500);
+}
+function clearAudio(silent) {
+  if (state.audio) URL.revokeObjectURL(state.audio.url);
+  state.audio = null;
+  $('audioPreview').removeAttribute('src');
+  $('audioResult').classList.remove('show');
+  $('recProgress').style.width = '0%';
+  if (!silent) $('recTimer').textContent = '0,0 s / 10 s';
+}
+$('btnRemoveAudio').addEventListener('click', () => clearAudio(false));
+
+/* =====================================================================
+   MÓDULO C — PRÉ-VISUALIZAÇÃO, EXPORTAÇÃO E ENVIO
+   ===================================================================== */
+const comboAudio = new Audio();
+comboAudio.addEventListener('timeupdate', () => {
+  const d = comboAudio.duration;
+  if (isFinite(d) && d > 0) $('bubbleProg').style.width = (comboAudio.currentTime / d * 100) + '%';
+  $('bubbleDur').textContent = fmtClock(comboAudio.currentTime);
+});
+comboAudio.addEventListener('ended', () => { $('bubblePlay').textContent = '▶'; $('btnTest').textContent = '▶️ Testar Combinação'; $('bubbleProg').style.width = '100%'; });
+
+async function prepareStep3() {
+  // Gera a figurinha somente se algo mudou desde a última vez
+  if (state.exportDirty || !state.sticker) {
+    $('chatPlaceholder').hidden = false;
+    $('stickerPreview').hidden = true;
+    busy('Gerando figurinha…');
+    try {
+      const r = await exportSticker((msg) => { $('busyText').textContent = msg; });
+      if (state.sticker) URL.revokeObjectURL(state.sticker.url);
+      state.sticker = { ...r, url: URL.createObjectURL(r.blob) };
+      state.exportDirty = false;
+    } catch (err) {
+      console.error(err);
+      toast('Erro ao gerar a figurinha: ' + err.message, 'error', 7000);
+      busy(false);
+      return;
+    }
+    busy(false);
+  }
+  const s = state.sticker;
+  $('chatPlaceholder').hidden = true;
+  const img = $('stickerPreview');
+  img.src = s.url; img.hidden = false;
+
+  const limit = s.animated ? ANIMATED_LIMIT : STATIC_LIMIT;
+  let meta = `Figurinha: ${s.animated ? `animada, ${s.frames} quadros` : 'estática'} • ${fmtKB(s.blob.size)} • .${s.ext}`;
+  if (s.blob.size > limit) meta += ` ⚠️ acima do recomendado (${fmtKB(limit)}); o WhatsApp pode recusar.`;
+  if (state.audio) meta += ` | Áudio: ${state.audio.name} • ${fmtKB(state.audio.blob.size)}`;
+  $('exportMeta').textContent = meta;
+
+  // Bolha de áudio estilo WhatsApp
+  $('audioBubble').hidden = !state.audio;
+  if (state.audio) {
+    comboAudio.src = state.audio.url;
+    $('bubbleDur').textContent = state.audio.duration ? fmtClock(state.audio.duration) : '0:00';
+    $('bubbleProg').style.width = '0%';
+  }
+  $('btnTest').disabled = !state.audio;
+  $('btnTest').title = state.audio ? '' : 'Adicione um áudio no passo 2 para testar';
+
+  // Links de download (fallback desktop)
+  $('dlSticker').href = s.url;
+  $('dlSticker').download = `figurinha.${s.ext}`;
+  $('dlSticker').textContent = `⬇️ Baixar Figurinha (.${s.ext})`;
+  $('dlAudio').hidden = !state.audio;
+  $('btnShareAudio').hidden = !state.audio;
+  if (state.audio) {
+    $('dlAudio').href = state.audio.url;
+    $('dlAudio').download = state.audio.name;
+    $('dlAudio').textContent = `⬇️ Baixar Áudio (.${state.audio.name.split('.').pop()})`;
+  }
+  updateShareUI();
+}
+
+/* ---------- Testar combinação: reinicia a animação e toca o áudio juntos ---------- */
+function stopCombo() {
+  comboAudio.pause();
+  $('bubblePlay').textContent = '▶';
+  $('btnTest').textContent = '▶️ Testar Combinação';
+}
+async function playCombo() {
+  if (!state.sticker) return;
+  const img = $('stickerPreview');
+  // Nova URL força o WebP animado a recomeçar do primeiro quadro
+  const old = state.sticker.url;
+  state.sticker.url = URL.createObjectURL(state.sticker.blob);
+  img.src = state.sticker.url;
+  $('dlSticker').href = state.sticker.url;
+  setTimeout(() => URL.revokeObjectURL(old), 1000);
+  img.classList.remove('bump'); void img.offsetWidth; img.classList.add('bump');
+  if (!state.audio) return;
+  try {
+    comboAudio.currentTime = 0;
+    await comboAudio.play();
+    $('bubblePlay').textContent = '❚❚';
+    $('btnTest').textContent = '⏹️ Parar';
+  } catch (err) {
+    toast('Não foi possível tocar o áudio: ' + err.message, 'error');
+  }
+}
+$('btnTest').addEventListener('click', () => (comboAudio.paused ? playCombo() : stopCombo()));
+$('bubblePlay').addEventListener('click', () => (comboAudio.paused ? playCombo() : stopCombo()));
+
+/* ---------- Web Share API ---------- */
+function buildFiles({ sticker = true, audio = true } = {}) {
+  const files = [];
+  if (sticker && state.sticker) files.push(new File([state.sticker.blob], `figurinha.${state.sticker.ext}`, { type: state.sticker.blob.type }));
+  if (audio && state.audio) files.push(new File([state.audio.blob], state.audio.name, { type: state.audio.blob.type }));
+  return files;
+}
+function canShareFiles(files) {
+  try { return support.shareFiles && navigator.canShare({ files }); } catch { return false; }
+}
+function updateShareUI() {
+  const ok = canShareFiles(buildFiles());
+  $('shareBox').hidden = !ok;
+  $('shareUnsupported').hidden = ok;
+  $('fallbackDivider').textContent = ok ? 'Ou baixe os arquivos' : 'Baixar arquivos';
+  const chips = [
+    ['Envio direto', ok],
+    ['WebP', support.webp],
+    ['Gravação', support.getUserMedia && support.mediaRecorder && support.secure],
+    ['OGG Opus', support.audioEncoder],
+    ['GIF animado', support.imageDecoder],
+  ];
+  $('capChips').innerHTML = chips.map(([n, v]) => `<span class="chip ${v ? 'ok' : 'no'}">${v ? '✓' : '✕'} ${n}</span>`).join('');
+}
+
+async function share(opts) {
+  const files = buildFiles(opts);
+  if (!files.length) { toast('Nada para enviar ainda.', 'warn'); return; }
+  if (!support.shareFiles) {
+    toast('Seu navegador não suporta envio direto de arquivos. Use os botões de download.', 'warn', 6000);
+    revealFallback();
+    return;
+  }
+  if (!canShareFiles(files)) {
+    // Alguns navegadores recusam certos tipos (ex.: áudio WebM) ou múltiplos arquivos
+    toast(files.length > 1
+      ? 'O navegador não aceita enviar os dois arquivos juntos. Tente "Só a figurinha" e depois "Só o áudio".'
+      : 'O navegador não aceita compartilhar este tipo de arquivo. Use o download.', 'warn', 7000);
+    revealFallback();
+    return;
+  }
+  try {
+    await navigator.share({ files, title: 'Figurinha com áudio', text: files.length > 1 ? 'Figurinha + áudio 🔊' : undefined });
+    toast('Enviado para o app escolhido! ✅', 'ok');
+  } catch (err) {
+    if (err.name === 'AbortError') return; // usuário fechou a gaveta
+    if (err.name === 'NotAllowedError') toast('O navegador bloqueou o compartilhamento. Toque no botão novamente.', 'error', 6000);
+    else toast('Falha ao compartilhar: ' + err.message + '. Use os botões de download.', 'error', 7000);
+    revealFallback();
+  }
+}
+function revealFallback() { $('fallback').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+$('btnShare').addEventListener('click', () => share());
+$('btnShareSticker').addEventListener('click', () => share({ audio: false }));
+$('btnShareAudio').addEventListener('click', () => share({ sticker: false }));
+
+/* Downloads: impede o clique antes da geração */
+['dlSticker', 'dlAudio'].forEach((id) => $(id).addEventListener('click', (e) => {
+  if ($(id).getAttribute('href') === '#') { e.preventDefault(); toast('Arquivo ainda não está pronto.', 'warn'); }
+}));
+
+/* ---------- WhatsApp Web (instruções) ---------- */
+const waDialog = $('waDialog');
+$('btnWaWeb').addEventListener('click', () => {
+  if (typeof waDialog.showModal === 'function') waDialog.showModal();
+  else window.open('https://wa.me/', '_blank', 'noopener');
+});
+$('waClose').addEventListener('click', () => waDialog.close());
+$('waOpen').addEventListener('click', () => waDialog.close());
+
+/* ---------- Recomeçar ---------- */
+$('btnRestart').addEventListener('click', () => {
+  if (!confirm('Começar uma nova figurinha? A atual será descartada.')) return;
+  stopCombo();
+  releaseMedia();
+  clearAudio(false);
+  if (state.sticker) URL.revokeObjectURL(state.sticker.url);
+  state.sticker = null;
+  Object.assign(state, { textTop: '', textBottom: '' });
+  $('textTop').value = $('textBottom').value = '';
+  $('chromaOn').checked = false; state.chroma.on = false; $('chromaSet').disabled = true;
+  $('editor').hidden = true; dz.hidden = false; $('toStep2').disabled = true;
+  ctx.clearRect(0, 0, SIZE, SIZE);
+  markChanged();
+  goTo(1);
+});
+
+/* ---------- Inicialização ---------- */
+if (!support.webp) $('webpWarn').hidden = false;
+updateShareUI();
+</script>
+</body>
+</html>
