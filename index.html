@@ -449,6 +449,7 @@
           <div class="stack">
             <button class="btn primary" id="btnDownloadPack" type="button">📦 Baixar figurinha com som (.zip)</button>
             <div class="meta" id="packMeta" style="margin:0"></div>
+            <button class="btn dark" id="btnAskFriend" type="button">👥 Pedir para um amigo criar com som</button>
             <button class="btn dark" id="btnDownloadCombo" type="button">🎬 Baixar como vídeo (.mp4) para o editor do WhatsApp</button>
             <button class="btn outline" id="btnMakeVideo" type="button">🎬 Só gerar e ver a prévia</button>
             <div class="meta" id="videoMeta" style="margin:0"></div>
@@ -462,6 +463,9 @@
             <li>Escolha o vídeo salvo. O som original vai junto (o WhatsApp usa cerca de 5 s).</li>
             <li>Ajuste se quiser e envie. 🎉</li>
           </ol>
+          <div class="notice info" style="margin-top:12px">
+            <div><b>A função ainda não chegou no seu WhatsApp?</b> Toque em <b>👥 Pedir para um amigo</b>: o vídeo vai para alguém que já tem a função, ele cria a figurinha com som e te devolve. Quando ela chegar, <b>toque e segure na figurinha → ⭐ Favoritar</b>. Depois é só enviar das favoritas para quem quiser, quantas vezes quiser.</div>
+          </div>
         </div>
       </div>
     </div>
@@ -1810,6 +1814,34 @@ async function downloadCombo() {
   toast(`Download iniciado: figurinha-com-audio.${state.video.ext} ✅`, 'ok');
 }
 $('btnDownloadCombo').addEventListener('click', downloadCombo);
+
+/* ---------- Pedir para um amigo (que já tem a função) criar a figurinha ----------
+   Caminho seguro e oficial: o amigo usa o editor do WhatsApp com o vídeo e
+   te devolve a figurinha com som; você a adiciona às favoritas e reenvia
+   quando quiser. Nenhum robô, nenhuma automação. */
+const FRIEND_MSG = 'Oi! Pode transformar esse vídeo em figurinha com som pra mim? 🙏\n' +
+  'No WhatsApp: ícone de figurinhas → Criar → escolhe o vídeo → deixa o som ligado → me envia. Valeu!';
+$('btnAskFriend').addEventListener('click', async () => {
+  // Copia o pedido já no toque (o navegador só permite copiar durante o clique)
+  let copied = false;
+  try { await navigator.clipboard.writeText(FRIEND_MSG); copied = true; } catch {}
+  if (!state.video) {
+    toast('Gerando o vídeo com som… depois toque de novo para enviar.', 'info', 4000);
+    if (await makeSoundVideo()) $('btnAskFriend').textContent = '👥 Pronto! Toque para enviar ao amigo';
+    return;
+  }
+  const file = new File([state.video.blob], `figurinha-com-audio.${state.video.ext}`, { type: state.video.blob.type });
+  if (!canShareFiles([file])) {
+    toast('Seu navegador não envia arquivos direto. Baixe o vídeo e mande para o amigo pelo WhatsApp.' + (copied ? ' O pedido foi copiado.' : ''), 'warn', 8000);
+    return;
+  }
+  try {
+    await navigator.share({ files: [file] }); // só o arquivo: com texto, o WhatsApp descarta o vídeo
+    toast(copied ? 'Agora cole (segure → Colar) o pedido na conversa do amigo. 📋' : 'Vídeo enviado! Peça para o amigo criar a figurinha com som.', 'ok', 8000);
+  } catch (err) {
+    if (err.name !== 'AbortError') toast('Falha ao compartilhar: ' + err.message, 'error', 6000);
+  }
+});
 $('btnDownloadCombo2').addEventListener('click', downloadCombo);
 $('vidBg').addEventListener('input', () => { if (state.media) drawVideoFrame(...previewCanvas(), sourceAt(0)); });
 $('btnShareVideo').addEventListener('click', async () => {
